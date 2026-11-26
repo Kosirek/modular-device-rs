@@ -51,6 +51,42 @@ impl TimeStruct {
             | ((self.second as u32) / 2)
     }
 
+    /// Construct a `TimeStruct` from standard Unix timestamp (seconds since 1970-01-01 00:00:00 UTC).
+    pub fn from_unix_timestamp(secs: u64) -> Self {
+        let sec = (secs % 60) as u8;
+        let mut d = secs / 60;
+        let min = (d % 60) as u8;
+        d /= 60;
+        let hour = (d % 24) as u8;
+        let days = (d / 24) as i64;
+
+        // Day of week (1970-01-01 was Thursday = 4)
+        let day_of_week = ((days + 4) % 7) as u8;
+
+        // Civil calendar decomposition (Euclidean Affine)
+        let z = days + 719468;
+        let era = (if z >= 0 { z } else { z - 146096 }) / 146097;
+        let doe = (z - era * 146097) as u32;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        let y = (yoe as i64) + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
+        let month = (if mp < 10 { mp + 3 } else { mp - 9 }) as u8;
+        let year = (if month <= 2 { y + 1 } else { y }) as u16;
+
+        Self {
+            year,
+            month,
+            day_of_month: day,
+            day_of_week,
+            day_of_year: doy as u16,
+            hour,
+            minute: min,
+            second: sec,
+        }
+    }
+
     /// `"YYYY-MM-DD HH:MM:SS"` formatting used by the logger.
     pub fn to_iso(&self) -> alloc::string::String {
         alloc::format!(
@@ -128,5 +164,27 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(t.to_iso(), "2024-01-02 03:04:05");
+    }
+
+    #[test]
+    fn unix_timestamp_conversion() {
+        // 0 = 1970-01-01 00:00:00 (Thursday)
+        let t0 = TimeStruct::from_unix_timestamp(0);
+        assert_eq!(t0.year, 1970);
+        assert_eq!(t0.month, 1);
+        assert_eq!(t0.day_of_month, 1);
+        assert_eq!(t0.hour, 0);
+        assert_eq!(t0.minute, 0);
+        assert_eq!(t0.second, 0);
+        assert_eq!(t0.day_of_week, 4);
+
+        // 1731023130 = 2024-11-07 23:45:30 (Thursday)
+        let t1 = TimeStruct::from_unix_timestamp(1_731_023_130);
+        assert_eq!(t1.year, 2024);
+        assert_eq!(t1.month, 11);
+        assert_eq!(t1.day_of_month, 7);
+        assert_eq!(t1.hour, 23);
+        assert_eq!(t1.minute, 45);
+        assert_eq!(t1.second, 30);
     }
 }

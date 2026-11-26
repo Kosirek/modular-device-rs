@@ -206,6 +206,23 @@ impl<D: EthernetDevice> NetworkStack<D> {
                     }
                 }
                 UDP_FRAME_TYPE => {
+                    // Check if packet is an ICMP Echo Request addressed to us
+                    if let Some(req) = crate::icmp::parse_icmp_echo_request(frame) {
+                        let for_us_ip = is_same_ip(req.dest_ip, &self.current_ip)
+                            || is_same_ip(req.dest_ip, &[255, 255, 255, 255]);
+                        let for_us_mac = is_same_mac(req.dest_mac, &self.config.mac_address)
+                            || is_same_mac(req.dest_mac, &[0xFF; 6]);
+                        if for_us_ip && for_us_mac {
+                            let reply = crate::icmp::build_icmp_echo_reply(
+                                &req,
+                                &self.config.mac_address,
+                                &self.current_ip,
+                            );
+                            self.device.transmit(&reply)?;
+                            continue;
+                        }
+                    }
+
                     // Check if packet is a UDP frame directed to the DHCP client port (68)
                     let is_udp = frame.len() >= 34 && frame[23] == 0x11;
                     if is_udp {
@@ -524,5 +541,38 @@ mod tests {
         assert_eq!(tx.len(), 1);
         // Discover frame is broadcast
         assert_eq!(&tx[0][0..6], &[0xFF; 6]);
+    }
+
+    #[test]
+    fn icmp_echo_request_replies_automatically() {
+        let fake = FakeEthernetDevice::default();
+        let mut stack = NetworkStack::new(fake.clone(), test_config());
+
+        let ping_req = [
+            // Dest MAC (our MAC), Src MAC (peer)
+            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF,
+            // EtherType IPv4
+            0x08, 0x00, // IP Header (20 bytes): 192.168.2.50 -> 192.168.2.101, ICMP
+            0x45, 0x00, 0x00, 0x20, 0x00, 0x01, 0x00, 0x00, 64, 1, 0x00, 0x00, 192, 168, 2, 50,
+            192, 168, 2, 101, // ICMP: Echo Request, ID=0x0042, Seq=0x0001, Payload "PING"
+            0x08, 0x00, 0x00, 0x00, 0x00, 0x42, 0x00, 0x01, b'P', b'I', b'N', b'G',
+        ];
+
+        fake.push_rx(ping_req.to_vec());
+        stack.poll(100).unwrap();
+
+        let tx = fake.tx_log.borrow();
+        assert_eq!(tx.len(), 1);
+        let reply = &tx[0];
+        // Swapped MACs
+        assert_eq!(&reply[0..6], &[0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]);
+        assert_eq!(&reply[6..12], &[0x00, 0x11, 0x22, 0x33, 0x44, 0x55]);
+        // Swapped IPs
+        assert_eq!(&reply[26..30], &[192, 168, 2, 101]);
+        assert_eq!(&reply[30..34], &[192, 168, 2, 50]);
+        // ICMP Type 0 (Reply)
+        assert_eq!(reply[34], 0);
+        assert_eq!(&reply[38..42], &[0x00, 0x42, 0x00, 0x01]);
+        assert_eq!(&reply[42..46], b"PING");
     }
 }
