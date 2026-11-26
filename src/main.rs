@@ -222,5 +222,52 @@ fn main() {
         slot, rec.sequence, rec.data
     );
 
+    let cmd = um_rust::commands::Command::parse("OFFLINE COUNT");
+    let reply = app.execute_remote_command(&cmd, Some(&now)).unwrap();
+    println!("commands: executed 'OFFLINE COUNT' -> {}", reply.trim_end());
+
+    // --- ICMP (Ping) & SNTP Time Sync ---
+    let ping_req = [
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x08, 0x00, 0x45,
+        0x00, 0x00, 0x20, 0x00, 0x01, 0x00, 0x00, 64, 1, 0x00, 0x00, 192, 168, 2, 50, 192, 168, 2,
+        101, 0x08, 0x00, 0x00, 0x00, 0x00, 0x42, 0x00, 0x01, b'P', b'I', b'N', b'G',
+    ];
+    if let Some(req) = um_rust::icmp::parse_icmp_echo_request(&ping_req) {
+        let reply = um_rust::icmp::build_icmp_echo_reply(&req, &LOCAL_MAC, &[192, 168, 2, 101]);
+        println!(
+            "icmp: parsed ping from {}.{}.{}.{}, built {}-byte echo reply",
+            req.src_ip[0],
+            req.src_ip[1],
+            req.src_ip[2],
+            req.src_ip[3],
+            reply.len()
+        );
+    }
+
+    let sntp_req = um_rust::sntp::build_sntp_request();
+    println!("sntp: built {}-byte client request packet", sntp_req.len());
+
+    // --- 1-Wire & DS18B20 ---
+    let ds_raw: i16 = 0x0191; // +25.0625°C
+    println!(
+        "ds18b20: raw word 0x{:04X} -> {:.4}°C",
+        ds_raw,
+        um_rust::ds18b20::raw_to_celsius(ds_raw)
+    );
+
+    // --- Storage Log Rotation ---
+    let daily_log = um_rust::storage::format_daily_filename(&now);
+    println!(
+        "storage: daily rotated log filename for {}: {}",
+        now.to_iso(),
+        daily_log
+    );
+
+    // --- System Safety Alert Engine ---
+    let mut alert_engine = um_rust::alerts::AlertEngine::default();
+    if let Some(alert) = alert_engine.check_battery(10.5, Some(&now)) {
+        println!("alerts: {}", alert.format_line());
+    }
+
     println!("== done ==");
 }

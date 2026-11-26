@@ -48,10 +48,14 @@ tested off-target. This port applies a few principles:
 | `mainPrg.c get_key` | `keys`                 | switch bitmask combining (`embedded-hal` InputPin) |
 | `wtd.c`             | `watchdog`             | WDTC reload maths + feed sequence                |
 | `logs.c`            | `logs`                 | timestamped line formatting (in-memory sink)     |
-| `mmcbb.c` + `ff.c`  | `storage`              | SD+FAT via `embedded-sdmmc`; append/read `DEBUG.LOG`, RTC timestamping (`RtcTimeSource`) |
-| `mainPrg.c UDP rx`  | `commands`             | Remote control UDP command parser (PING, STATUS, LOG, ETH, SYNC, POWER, CONFIG, SET INTERVAL, SET IP, REBOOT, HELP) |
+| `mmcbb.c` + `ff.c`  | `storage`              | SD+FAT via `embedded-sdmmc`; append/read `DEBUG.LOG`, RTC timestamping (`RtcTimeSource`), log rotation |
+| `mainPrg.c UDP rx`  | `commands`             | Remote control UDP command parser (PING, STATUS, LOG, ETH, SYNC, POWER, CONFIG, SET INTERVAL, SET IP, OFFLINE, REBOOT, HELP) |
 | `DP83848 PHY`       | `phy`                  | National DP83848 RMII Ethernet PHY transceiver over MII management bus |
 | `NVRAM / EEPROM`    | `nvram`                | Persistent board configuration, boot counter, crash dumps, and offline telemetry ring buffer |
+| `ICMP (Ping)`       | `icmp`                 | RFC 792 ICMP Echo Request parsing and Echo Reply construction |
+| `SNTP (NTP Sync)`   | `sntp`                 | RFC 4330 SNTPv4 client over UDP (port 123) for automatic RTC synchronization |
+| `1-Wire / DS18B20`  | `onewire` / `ds18b20`  | Dallas 1-Wire bit-banged bus with CRC8 & DS18B20 digital thermometer |
+| `Alert Engine`      | `alerts`               | System safety threshold monitor (battery undervoltage, over-temperature, shock impact) |
 | `LPC17xx registers` | `lpc17xx`              | PAC MMIO register adapters (`Lpc17xxPin`, `PowerPort`, `LedDriver`, `WatchdogFeed`, `RtcRegisters`, `MonotonicClock`, `Emac`, `Uart`, `Adc`, `Ssp`) |
 
 ## Try it
