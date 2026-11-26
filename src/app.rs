@@ -224,6 +224,8 @@ pub struct StepReport {
     pub received_packets: usize,
     /// Number of remote control commands parsed and executed during this step.
     pub commands_executed: usize,
+    /// Number of threshold safety alerts generated during this step.
+    pub alerts_generated: usize,
 }
 
 /// Sensor inputs and peripheral readings passed into a super-loop step.
@@ -254,6 +256,7 @@ pub struct App<D: EthernetDevice, S: LogSink> {
     power_mask: u8,
     reboot_requested: bool,
     phy_link_up: bool,
+    alerts: crate::alerts::AlertEngine,
 }
 
 impl<D: EthernetDevice, S: LogSink> App<D, S> {
@@ -268,7 +271,18 @@ impl<D: EthernetDevice, S: LogSink> App<D, S> {
             power_mask: crate::power::DEFAULT_BOARD_POWER_MASK,
             reboot_requested: false,
             phy_link_up: true,
+            alerts: crate::alerts::AlertEngine::default(),
         }
+    }
+
+    /// Access the threshold alert engine.
+    pub fn alerts(&self) -> &crate::alerts::AlertEngine {
+        &self.alerts
+    }
+
+    /// Mutably access the threshold alert engine.
+    pub fn alerts_mut(&mut self) -> &mut crate::alerts::AlertEngine {
+        &mut self.alerts
     }
 
     /// Access the network stack.
@@ -717,9 +731,21 @@ impl<D: EthernetDevice, S: LogSink> App<D, S> {
             report.compass_gps_emitted = self.emit_compass_and_gps(now_ticks, compass, gps)?;
         }
 
-        // 5. Temperature telemetry
+        // 5. Temperature telemetry & safety threshold alerts
         if let Some((temp, pwr)) = inputs.temp {
             report.temp_emitted = self.emit_temperature(now_ticks, &temp, pwr)?;
+
+            if let Some(alert) = self.alerts.check_battery(pwr, inputs.rtc) {
+                let rec = TelemetryRecord::Custom(alert.format_line());
+                let _ = self.dispatch_record(&rec);
+                report.alerts_generated += 1;
+            }
+
+            for alert in self.alerts.check_temperatures(&temp, inputs.rtc) {
+                let rec = TelemetryRecord::Custom(alert.format_line());
+                let _ = self.dispatch_record(&rec);
+                report.alerts_generated += 1;
+            }
         }
 
         // 6. Barometric pressure telemetry
@@ -1161,5 +1187,28 @@ mod tests {
         assert_eq!(app.net().current_ip(), [192, 168, 5, 20]);
         assert_eq!(app.net().subnet_mask(), [255, 255, 0, 0]);
         assert_eq!(app.net().gateway(), [192, 168, 5, 1]);
+    }
+
+    #[test]
+    fn alert_generation_on_undervoltage_and_overtemperature() {
+        let (mut app, _eth, sink) = test_app();
+        let rtc = sample_rtc();
+        app.start(0, &rtc).unwrap();
+
+        // Feed an undervoltage (10.2V < 10.8V) and over-temperature (65.0C > 60.0C)
+        let inputs = SensorInputs {
+            temp: Some(([22.0, 65.0, 24.0], 10.2)),
+            rtc: Some(&rtc),
+            ..Default::default()
+        };
+
+        let report = app.step(3500, inputs).unwrap();
+        assert!(report.temp_emitted);
+        assert_eq!(report.alerts_generated, 2); // 1 low voltage + 1 over temp
+
+        let lines = sink.lines.borrow();
+        let text = lines.join("\n");
+        assert!(text.contains("ALERT: LOW_VOLTAGE 10.20V"));
+        assert!(text.contains("ALERT: OVER_TEMP ch1=65.0C"));
     }
 }

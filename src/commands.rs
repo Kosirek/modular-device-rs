@@ -91,6 +91,12 @@ pub enum Command {
         subnet: Option<[u8; 4]>,
         gateway: Option<[u8; 4]>,
     },
+    /// Query count of buffered offline records (`OFFLINE COUNT` or `OFFLINE STATUS`).
+    OfflineCount,
+    /// Dump buffered offline telemetry records (`OFFLINE DUMP [COUNT]`).
+    OfflineDump(Option<usize>),
+    /// Clear all buffered offline telemetry records (`OFFLINE CLEAR`).
+    OfflineClear,
     /// Request software system reset / reboot (`REBOOT`).
     Reboot,
     /// Query available commands (`HELP` or `?`).
@@ -233,6 +239,17 @@ impl Command {
             } else {
                 Command::Unknown(trimmed.into())
             }
+        } else if first.eq_ignore_ascii_case("OFFLINE") {
+            if second.eq_ignore_ascii_case("COUNT") || second.eq_ignore_ascii_case("STATUS") {
+                Command::OfflineCount
+            } else if second.eq_ignore_ascii_case("DUMP") {
+                let limit = third.parse::<usize>().ok();
+                Command::OfflineDump(limit)
+            } else if second.eq_ignore_ascii_case("CLEAR") || second.eq_ignore_ascii_case("RESET") {
+                Command::OfflineClear
+            } else {
+                Command::Unknown(trimmed.into())
+            }
         } else {
             Command::Unknown(trimmed.into())
         }
@@ -319,6 +336,21 @@ pub trait CommandHandler {
     /// Formatted physical PHY link status (e.g. `UP 100M/FD` or `DOWN`).
     fn link_status_string(&self) -> Option<String> {
         None
+    }
+
+    /// Return count of buffered offline telemetry records.
+    fn offline_count(&self) -> u32 {
+        0
+    }
+
+    /// Dump up to `max` buffered offline telemetry record strings.
+    fn offline_dump(&mut self, _max: usize) -> alloc::vec::Vec<String> {
+        alloc::vec::Vec::new()
+    }
+
+    /// Clear all buffered offline telemetry records.
+    fn offline_clear(&mut self) -> Result<(), crate::hal::HalError> {
+        Ok(())
     }
 }
 
@@ -411,12 +443,29 @@ pub fn execute_command<H: CommandHandler>(cmd: &Command, handler: &mut H) -> Str
                 Err(_) => String::from("ERR IP SET FAILED"),
             }
         }
+        Command::OfflineCount => {
+            let count = handler.offline_count();
+            format!("OFFLINE count={}", count)
+        }
+        Command::OfflineDump(max) => {
+            let limit = max.unwrap_or(10);
+            let records = handler.offline_dump(limit);
+            if records.is_empty() {
+                String::from("OFFLINE EMPTY")
+            } else {
+                records.join("\n")
+            }
+        }
+        Command::OfflineClear => match handler.offline_clear() {
+            Ok(()) => String::from("OK OFFLINE CLEARED"),
+            Err(_) => String::from("ERR OFFLINE CLEAR FAILED"),
+        },
         Command::Reboot => {
             handler.request_reboot();
             String::from("OK REBOOTING")
         }
         Command::Help => String::from(
-            "COMMANDS: PING, STATUS, LOG <ON|OFF>, ETH <ON|OFF>, SYNC, POWER <STATUS|ALL <ON|OFF>|<DOMAIN> <ON|OFF>>, CONFIG <GET|RESET|SAVE>, SET INTERVAL <TARGET> <MS>, SET IP <IP> [SUBNET] [GW], REBOOT, HELP",
+            "COMMANDS: PING, STATUS, LOG <ON|OFF>, ETH <ON|OFF>, SYNC, POWER <STATUS|ALL <ON|OFF>|<DOMAIN> <ON|OFF>>, CONFIG <GET|RESET|SAVE>, SET INTERVAL <TARGET> <MS>, SET IP <IP> [SUBNET] [GW], OFFLINE <COUNT|DUMP [N]|CLEAR>, REBOOT, HELP",
         ),
         Command::Unknown(raw) => format!("ERR UNKNOWN COMMAND: {}", raw),
     }
@@ -793,5 +842,84 @@ mod tests {
         assert_eq!(h.ip, [192, 168, 2, 120]);
         assert_eq!(h.subnet, Some([255, 255, 255, 0]));
         assert_eq!(h.gateway, Some([192, 168, 2, 1]));
+    }
+
+    #[test]
+    fn parse_and_execute_offline_commands() {
+        struct OfflineMock {
+            base: MockHandler,
+            count: u32,
+            records: alloc::vec::Vec<String>,
+            cleared: bool,
+        }
+        impl CommandHandler for OfflineMock {
+            fn is_sd_enabled(&self) -> bool {
+                self.base.is_sd_enabled()
+            }
+            fn set_sd_enabled(&mut self, enabled: bool) {
+                self.base.set_sd_enabled(enabled)
+            }
+            fn is_eth_enabled(&self) -> bool {
+                self.base.is_eth_enabled()
+            }
+            fn set_eth_enabled(&mut self, enabled: bool) {
+                self.base.set_eth_enabled(enabled)
+            }
+            fn current_ip(&self) -> [u8; 4] {
+                self.base.current_ip()
+            }
+            fn rtc_string(&self) -> Option<String> {
+                self.base.rtc_string()
+            }
+            fn sync_storage(&mut self) -> Result<(), HalError> {
+                self.base.sync_storage()
+            }
+            fn offline_count(&self) -> u32 {
+                self.count
+            }
+            fn offline_dump(&mut self, max: usize) -> alloc::vec::Vec<String> {
+                self.records.iter().take(max).cloned().collect()
+            }
+            fn offline_clear(&mut self) -> Result<(), HalError> {
+                self.cleared = true;
+                self.count = 0;
+                self.records.clear();
+                Ok(())
+            }
+        }
+
+        assert_eq!(Command::parse("OFFLINE COUNT"), Command::OfflineCount);
+        assert_eq!(Command::parse("offline status"), Command::OfflineCount);
+        assert_eq!(Command::parse("OFFLINE DUMP"), Command::OfflineDump(None));
+        assert_eq!(
+            Command::parse("OFFLINE DUMP 5"),
+            Command::OfflineDump(Some(5))
+        );
+        assert_eq!(Command::parse("OFFLINE CLEAR"), Command::OfflineClear);
+
+        let mut h = OfflineMock {
+            base: MockHandler::default(),
+            count: 2,
+            records: alloc::vec![
+                String::from("rec1: seq=1 ACC"),
+                String::from("rec2: seq=2 TEMP"),
+            ],
+            cleared: false,
+        };
+
+        assert_eq!(
+            execute_command(&Command::OfflineCount, &mut h),
+            "OFFLINE count=2"
+        );
+        assert_eq!(
+            execute_command(&Command::OfflineDump(Some(1)), &mut h),
+            "rec1: seq=1 ACC"
+        );
+        assert_eq!(
+            execute_command(&Command::OfflineClear, &mut h),
+            "OK OFFLINE CLEARED"
+        );
+        assert!(h.cleared);
+        assert_eq!(h.count, 0);
     }
 }

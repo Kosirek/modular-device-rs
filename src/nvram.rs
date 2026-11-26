@@ -531,6 +531,41 @@ impl<D: NvramDevice> NvramManager<D> {
         self.device.read_bytes(page_addr, &mut buf)?;
         OfflineRecord::deserialize(&buf)
     }
+
+    /// Clear all offline telemetry records by erasing the magic header of all buffer pages.
+    pub fn clear_offline_telemetry(&mut self) -> HalResult<()> {
+        let blank_page = [0xFFu8; PAGE_SIZE as usize];
+        for slot in 0..OFFLINE_PAGE_COUNT {
+            let page_addr = (OFFLINE_START_PAGE + slot) * PAGE_SIZE;
+            self.device.write_bytes(page_addr, &blank_page)?;
+        }
+        Ok(())
+    }
+
+    /// Count how many valid offline telemetry records are currently stored in EEPROM.
+    pub fn count_offline_records(&mut self) -> u32 {
+        let mut count = 0;
+        for slot in 0..OFFLINE_PAGE_COUNT {
+            if self.read_offline_telemetry(slot).is_ok() {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// Dump up to `max` valid offline telemetry records from EEPROM.
+    pub fn dump_offline_telemetry(&mut self, max: usize) -> alloc::vec::Vec<OfflineRecord> {
+        let mut records = alloc::vec::Vec::new();
+        for slot in 0..OFFLINE_PAGE_COUNT {
+            if let Ok(rec) = self.read_offline_telemetry(slot) {
+                records.push(rec);
+                if records.len() >= max {
+                    break;
+                }
+            }
+        }
+        records
+    }
 }
 
 #[cfg(test)]

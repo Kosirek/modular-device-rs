@@ -74,6 +74,37 @@ impl<F: Fn() -> crate::rtc::TimeStruct> TimeSource for RtcTimeSource<F> {
     }
 }
 
+/// Log file rotation strategy for SD card storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogRotationPolicy {
+    /// No rotation; continuously append to configured path.
+    None,
+    /// Rotate daily based on RTC calendar date (FAT 8.3 filename `YYYYMMDD.LOG`).
+    Daily,
+    /// Rotate when current file size exceeds threshold in bytes.
+    SizeLimit(u32),
+}
+
+/// Format a compliant 8.3 FAT filename for daily rotation e.g. `"20241107.LOG"`.
+pub fn format_daily_filename(date: &crate::rtc::TimeStruct) -> String {
+    alloc::format!(
+        "{:04}{:02}{:02}.LOG",
+        date.year,
+        date.month,
+        date.day_of_month
+    )
+}
+
+/// Format a compliant 8.3 FAT indexed filename e.g. `"LOG_001.LOG"`.
+pub fn format_indexed_filename(prefix: &str, index: u32) -> String {
+    let p = if prefix.len() > 4 {
+        &prefix[..4]
+    } else {
+        prefix
+    };
+    alloc::format!("{}_{:03}.LOG", p, index % 1000)
+}
+
 /// Append-only log file on a FAT volume — the equivalent of `logs.c` writing
 /// `debug.log` through FatFs.
 ///
@@ -193,6 +224,64 @@ where
     /// Consume the sink and return the underlying `VolumeManager`.
     pub fn into_inner(self) -> VolumeManager<D, T> {
         self.vm
+    }
+
+    /// Return the active target log file path.
+    pub fn current_path(&self) -> &str {
+        &self.path
+    }
+
+    /// Change the active target log file path.
+    pub fn set_path(&mut self, path: &str) {
+        self.path = String::from(path);
+    }
+
+    /// Query the current size of the active log file in bytes.
+    pub fn file_size(&self) -> HalResult<u32> {
+        let (volume, root) = self.open_root()?;
+        let result = (|| -> HalResult<u32> {
+            let file = self
+                .vm
+                .open_file_in_dir(root, self.path.as_str(), Mode::ReadOnly)
+                .map_err(|_| HalError::Bus)?;
+            let len = self.vm.file_length(file).map_err(|_| HalError::Bus)?;
+            self.vm.close_file(file).map_err(|_| HalError::Bus)?;
+            Ok(len)
+        })();
+        let _ = self.vm.close_dir(root);
+        let _ = self.vm.close_volume(volume);
+        result
+    }
+
+    /// Check if rotation is warranted under `policy` and switch path if needed.
+    ///
+    /// Returns `Ok(true)` if the file was rotated to a new name.
+    pub fn check_and_rotate(
+        &mut self,
+        policy: LogRotationPolicy,
+        date: &crate::rtc::TimeStruct,
+    ) -> HalResult<bool> {
+        match policy {
+            LogRotationPolicy::None => Ok(false),
+            LogRotationPolicy::Daily => {
+                let expected = format_daily_filename(date);
+                if self.path != expected {
+                    self.path = expected;
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+            LogRotationPolicy::SizeLimit(limit) => {
+                let size = self.file_size().unwrap_or(0);
+                if size >= limit {
+                    self.path = format_indexed_filename("LOG", (size / limit) + 1);
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+        }
     }
 }
 
@@ -410,5 +499,48 @@ mod tests {
         assert_eq!(stamp.hours, 15);
         assert_eq!(stamp.minutes, 30);
         assert_eq!(stamp.seconds, 45);
+    }
+
+    #[test]
+    fn log_rotation_daily_and_size_policy() {
+        use crate::rtc::TimeStruct;
+
+        let rtc = TimeStruct {
+            year: 2026,
+            month: 11,
+            day_of_month: 26,
+            hour: 12,
+            minute: 0,
+            second: 0,
+            ..Default::default()
+        };
+
+        assert_eq!(format_daily_filename(&rtc), "20261126.LOG");
+        assert_eq!(format_indexed_filename("DATA", 5), "DATA_005.LOG");
+
+        let mut sink = make_sink();
+        assert_eq!(sink.current_path(), "DEBUG.LOG");
+
+        // Rotate daily
+        let rotated = sink
+            .check_and_rotate(LogRotationPolicy::Daily, &rtc)
+            .unwrap();
+        assert!(rotated);
+        assert_eq!(sink.current_path(), "20261126.LOG");
+
+        // Same day -> no rotation
+        let rotated_again = sink
+            .check_and_rotate(LogRotationPolicy::Daily, &rtc)
+            .unwrap();
+        assert!(!rotated_again);
+
+        // Next day -> rotates
+        let mut rtc_next = rtc;
+        rtc_next.day_of_month = 27;
+        let rotated_next = sink
+            .check_and_rotate(LogRotationPolicy::Daily, &rtc_next)
+            .unwrap();
+        assert!(rotated_next);
+        assert_eq!(sink.current_path(), "20261127.LOG");
     }
 }
