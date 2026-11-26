@@ -14,8 +14,21 @@ pub const STATUS_REG: u8 = 0x27;
 pub const OUT_X: u8 = 0x29;
 pub const OUT_Y: u8 = 0x2B;
 pub const OUT_Z: u8 = 0x2D;
+pub const INT1_CFG: u8 = 0x30;
+pub const INT1_SRC: u8 = 0x31;
+pub const INT1_THS: u8 = 0x32;
+pub const INT1_DURATION: u8 = 0x33;
 /// OR'd into a register address to request a read.
 pub const READ_CONF: u8 = 0x80;
+
+/// Shock / motion threshold detection event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ShockEvent {
+    pub active: bool,
+    pub x_high: bool,
+    pub y_high: bool,
+    pub z_high: bool,
+}
 
 /// One acceleration sample. Mirrors the C `_acc` struct but uses real signed
 /// values (the C code stored these in `char`).
@@ -105,6 +118,38 @@ impl<S: SpiDevice> Accelerometer<S> {
             z: convert_axis(z),
         })
     }
+
+    /// Configure shock/motion detection threshold on INT1.
+    ///
+    /// `threshold_g`: acceleration threshold in g (1 LSB ≈ 16 mg for ±2g scale).
+    /// `duration_steps`: minimum persistence time (in ODR steps) before triggering.
+    pub fn configure_shock_detection(
+        &mut self,
+        threshold_g: f32,
+        duration_steps: u8,
+    ) -> HalResult<()> {
+        let steps = (threshold_g * 62.5 + 0.5) as i32;
+        let ths = steps.clamp(1, 127) as u8;
+        self.write_register(INT1_THS, ths)?;
+        self.write_register(INT1_DURATION, duration_steps & 0x7F)?;
+        // Enable XHIE, YHIE, ZHIE (bits 1, 3, 5)
+        self.write_register(INT1_CFG, (1 << 5) | (1 << 3) | (1 << 1))
+    }
+
+    /// Read and clear the INT1 interrupt source register (`INT1_SRC`).
+    pub fn read_shock_event(&mut self) -> HalResult<Option<ShockEvent>> {
+        let src = self.read_register(INT1_SRC)?;
+        if (src & (1 << 6)) != 0 {
+            Ok(Some(ShockEvent {
+                active: true,
+                x_high: (src & (1 << 1)) != 0,
+                y_high: (src & (1 << 3)) != 0,
+                z_high: (src & (1 << 5)) != 0,
+            }))
+        } else {
+            Ok(None)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -184,6 +229,34 @@ mod tests {
             ..AccelerometerConfig::default()
         };
         acc.configure_with(&config).unwrap();
+        spi.done();
+    }
+
+    #[test]
+    fn shock_detection_configuration_and_event_reading() {
+        let mut expectations = vec![
+            Tx::transaction_start(),
+            Tx::write_vec(vec![INT1_THS, 63]),
+            Tx::transaction_end(),
+            Tx::transaction_start(),
+            Tx::write_vec(vec![INT1_DURATION, 5]),
+            Tx::transaction_end(),
+            Tx::transaction_start(),
+            Tx::write_vec(vec![INT1_CFG, 0x2A]),
+            Tx::transaction_end(),
+        ];
+        expectations.extend(read_reg(INT1_SRC, 0x60));
+
+        let mut spi = SpiMock::new(&expectations);
+        let mut acc = Accelerometer::new(spi.clone());
+
+        acc.configure_shock_detection(1.0, 5).unwrap();
+        let ev = acc.read_shock_event().unwrap().expect("shock event");
+        assert!(ev.active);
+        assert!(ev.z_high);
+        assert!(!ev.x_high);
+        assert!(!ev.y_high);
+
         spi.done();
     }
 }
