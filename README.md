@@ -24,6 +24,18 @@ tested off-target. This port applies a few principles:
   DHCP/ARP state) are owned structs wired up once in `main`, mirroring the
   firmware's single-instance globals without `static mut`.
 
+## Directory structure
+
+The codebase is organized by architectural layer:
+
+- `src/bin/` — executable entry points (`um_demo.rs` host simulator, `um_firmware.rs` bare-metal LPC1768 image)
+- `src/hal/` — hardware abstraction traits (`traits.rs`) and configuration structs (`config.rs`)
+- `src/platform/lpc17xx/` — LPC1768 MMIO peripheral adapters (`regs.rs`, `gpio.rs`, `timing.rs`, `buses.rs`, `adc.rs`, `emac.rs`)
+- `src/drivers/` — MCU-agnostic drivers split into `bus/` (`onewire.rs`), `sensors/` (`accelerometer.rs`, `compass.rs`, `ds18b20.rs`, `gps.rs`, `nmea.rs`, `pressure.rs`, `temperature.rs`), and `board/` (`eeprom.rs`, `keys.rs`, `leds.rs`, `phy.rs`, `power.rs`, `rtc.rs`, `timer.rs`, `watchdog.rs`)
+- `src/net/` — network stack (`common.rs`, `arp.rs`, `dhcp.rs`, `icmp.rs`, `sntp.rs`, `udp.rs`, `stack.rs`)
+- `src/storage/` — persistence & telemetry (`sd.rs`, `nvram.rs`, `logs.rs`, `telemetry.rs`)
+- `src/app/` — application coordinator (`coordinator.rs`), threshold alert engine (`alerts.rs`), and UDP command dispatcher (`commands.rs`)
+
 ## Feature mapping
 
 | C source | Rust module | What is tested |

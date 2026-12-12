@@ -15,14 +15,14 @@ path = "src/lib.rs"
 
 [[bin]]
 name = "um_demo"
-path = "src/main.rs"
+path = "src/bin/um_demo.rs"
 # The demo uses println!/std and is host-only. It is skipped automatically when
 # building the library for a bare-metal target (e.g. with `--no-default-features`).
 required-features = ["std"]
 
 [[bin]]
 name = "um_firmware"
-path = "src/firmware.rs"
+path = "src/bin/um_firmware.rs"
 # The real no_std firmware entry point for flashing to the LPC1768.
 required-features = ["firmware"]
 
