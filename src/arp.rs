@@ -114,6 +114,101 @@ pub enum ArpEvent {
     Resolved([u8; MAC_ADDRESS_LENGTH]),
 }
 
+/// Entry in the fixed-size ARP address cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ArpEntry {
+    pub ip: [u8; IPV4_ADDRESS_LENGTH],
+    pub mac: [u8; MAC_ADDRESS_LENGTH],
+    pub last_seen: u64,
+    pub valid: bool,
+}
+
+/// Number of entries retained in [`ArpCache`].
+pub const ARP_CACHE_SIZE: usize = 8;
+
+/// Fixed-capacity IPv4 -> MAC ARP table (zero heap allocation) with LRU replacement.
+#[derive(Debug, Clone, Default)]
+pub struct ArpCache {
+    entries: [ArpEntry; ARP_CACHE_SIZE],
+}
+
+impl ArpCache {
+    pub const fn new() -> Self {
+        Self {
+            entries: [ArpEntry {
+                ip: [0; 4],
+                mac: [0; 6],
+                last_seen: 0,
+                valid: false,
+            }; ARP_CACHE_SIZE],
+        }
+    }
+
+    /// Learn or refresh an IP -> MAC mapping, evicting the oldest entry if full.
+    pub fn insert(
+        &mut self,
+        ip: [u8; IPV4_ADDRESS_LENGTH],
+        mac: [u8; MAC_ADDRESS_LENGTH],
+        now: u64,
+    ) {
+        if ip == [0, 0, 0, 0] || ip == [255, 255, 255, 255] || mac == [0; 6] || mac == [0xFF; 6] {
+            return;
+        }
+        // Update existing entry
+        for entry in &mut self.entries {
+            if entry.valid && entry.ip == ip {
+                entry.mac = mac;
+                entry.last_seen = now;
+                return;
+            }
+        }
+        // Fill first empty slot or replace oldest
+        let mut target_idx = 0usize;
+        let mut oldest_tick = u64::MAX;
+        for (i, entry) in self.entries.iter().enumerate() {
+            if !entry.valid {
+                target_idx = i;
+                break;
+            }
+            if entry.last_seen < oldest_tick {
+                oldest_tick = entry.last_seen;
+                target_idx = i;
+            }
+        }
+        self.entries[target_idx] = ArpEntry {
+            ip,
+            mac,
+            last_seen: now,
+            valid: true,
+        };
+    }
+
+    /// Look up the hardware MAC address for `ip`, if cached.
+    pub fn lookup(&self, ip: &[u8; IPV4_ADDRESS_LENGTH]) -> Option<[u8; MAC_ADDRESS_LENGTH]> {
+        self.entries
+            .iter()
+            .find(|e| e.valid && &e.ip == ip)
+            .map(|e| e.mac)
+    }
+
+    /// Clear all cached entries.
+    pub fn clear(&mut self) {
+        for entry in &mut self.entries {
+            entry.valid = false;
+        }
+    }
+
+    /// Number of valid cached IP->MAC entries.
+    pub fn len(&self) -> usize {
+        self.entries.iter().filter(|e| e.valid).count()
+    }
+
+    /// `true` if the cache contains no entries.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
 /// Stateful ARP resolver (the C global `arp_sended` plus `remote_mac`).
 #[derive(Debug, Clone)]
 pub struct ArpResolver {
@@ -309,5 +404,44 @@ mod tests {
         let pkt = parse_arp(&reply).unwrap();
         assert_eq!(r.handle(&pkt, &LOCAL_IP, &LOCAL_MAC), ArpEvent::None);
         assert_eq!(r.state, ArpState::Waiting);
+    }
+
+    #[test]
+    fn arp_cache_insert_lookup_update_and_lru_eviction() {
+        let mut cache = ArpCache::new();
+        assert!(cache.is_empty());
+
+        // Ignores invalid addresses
+        cache.insert([0, 0, 0, 0], PEER_MAC, 1);
+        cache.insert([255, 255, 255, 255], PEER_MAC, 2);
+        cache.insert(PEER_IP, [0xFF; 6], 3);
+        assert_eq!(cache.len(), 0);
+
+        // Fill cache to capacity (8 entries)
+        for i in 1..=ARP_CACHE_SIZE {
+            cache.insert(
+                [192, 168, 2, i as u8],
+                [0x00, 0x01, 0x02, 0x03, 0x04, i as u8],
+                i as u64 * 10,
+            );
+        }
+        assert_eq!(cache.len(), ARP_CACHE_SIZE);
+        assert_eq!(
+            cache.lookup(&[192, 168, 2, 1]),
+            Some([0x00, 0x01, 0x02, 0x03, 0x04, 1])
+        );
+
+        // Refresh entry 1 so entry 2 becomes the oldest
+        cache.insert([192, 168, 2, 1], [0x00, 0x01, 0x02, 0x03, 0x04, 0xAA], 100);
+        assert_eq!(
+            cache.lookup(&[192, 168, 2, 1]),
+            Some([0x00, 0x01, 0x02, 0x03, 0x04, 0xAA])
+        );
+
+        // Insert a 9th entry -> should evict entry 2 (oldest at t=20)
+        cache.insert([192, 168, 2, 99], PEER_MAC, 110);
+        assert_eq!(cache.len(), ARP_CACHE_SIZE);
+        assert_eq!(cache.lookup(&[192, 168, 2, 2]), None);
+        assert_eq!(cache.lookup(&[192, 168, 2, 99]), Some(PEER_MAC));
     }
 }

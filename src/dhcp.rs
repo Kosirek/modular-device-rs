@@ -34,6 +34,7 @@ const OPT_SUBNET_MASK: u8 = 1;
 const OPT_ROUTER: u8 = 3;
 const OPT_DNS: u8 = 6;
 const OPT_REQUESTED_IP: u8 = 50;
+const OPT_LEASE_TIME: u8 = 51;
 const OPT_MSG_TYPE: u8 = 53;
 const OPT_SERVER_ID: u8 = 54;
 const OPT_PARAM_REQ: u8 = 55;
@@ -56,6 +57,8 @@ pub enum DhcpState {
     Selecting,
     Requesting,
     Bound,
+    Renewing,
+    Rebinding,
 }
 
 /// Lease info populated from an ACK (the C globals `dhcp_*`).
@@ -66,6 +69,7 @@ pub struct DhcpLease {
     pub gateway: [u8; IPV4_ADDRESS_LENGTH],
     pub dns: [u8; IPV4_ADDRESS_LENGTH],
     pub server_ip: [u8; IPV4_ADDRESS_LENGTH],
+    pub lease_time_secs: u32,
 }
 
 /// Build the DHCP options block. Returns the bytes written.
@@ -76,7 +80,7 @@ fn build_options(msg_type: u8, lease: &DhcpLease, out: &mut Vec<u8>) {
     out.push(1);
     out.push(msg_type);
 
-    if msg_type == DHCPREQUEST {
+    if msg_type == DHCPREQUEST && lease.server_ip != [0, 0, 0, 0] {
         out.push(OPT_REQUESTED_IP);
         out.push(IPV4_ADDRESS_LENGTH as u8);
         out.extend_from_slice(&lease.assigned_ip);
@@ -149,6 +153,8 @@ pub fn build_dhcp_frame(
     // chaddr at offset 28 within BOOTP.
     let chaddr = d + 28;
     f[chaddr..chaddr + 6].copy_from_slice(local_mac);
+    // For lease renewal/rebinding, populate ciaddr at offset 12 if bound IP exists in Renewing/Rebinding;
+    // build_dhcp_frame callers with ciaddr = 0.0.0.0 leave ciaddr zero.
     // magic cookie just before options: offset 28+16+64+128 = 236.
     let cookie = d + 236;
     f[cookie..cookie + 4].copy_from_slice(&DHCP_MAGIC_COOKIE.to_be_bytes());
@@ -193,6 +199,9 @@ pub fn parse_options(options: &[u8], lease: &mut DhcpLease) -> u8 {
             OPT_SUBNET_MASK if opt_len >= 4 => lease.subnet_mask.copy_from_slice(&val[..4]),
             OPT_ROUTER if opt_len >= 4 => lease.gateway.copy_from_slice(&val[..4]),
             OPT_DNS if opt_len >= 4 => lease.dns.copy_from_slice(&val[..4]),
+            OPT_LEASE_TIME if opt_len >= 4 => {
+                lease.lease_time_secs = u32::from_be_bytes([val[0], val[1], val[2], val[3]])
+            }
             OPT_SERVER_ID if opt_len >= 4 => lease.server_ip.copy_from_slice(&val[..4]),
             _ => {}
         }
@@ -219,6 +228,9 @@ pub struct DhcpClient {
     pub xid: u32,
     pub retries: u8,
     pub next_retry_at: u64,
+    pub renew_at: u64,
+    pub rebind_at: u64,
+    pub expire_at: u64,
     pub lease: DhcpLease,
     local_mac: [u8; MAC_ADDRESS_LENGTH],
 }
@@ -230,6 +242,9 @@ impl DhcpClient {
             xid: 0,
             retries: 0,
             next_retry_at: 0,
+            renew_at: 0,
+            rebind_at: 0,
+            expire_at: 0,
             lease: DhcpLease::default(),
             local_mac,
         }
@@ -237,6 +252,20 @@ impl DhcpClient {
 
     fn arm_retry(&mut self, now: u64) {
         self.next_retry_at = now + DHCP_RETRY_TIMEOUT_MS * DHCP_TICKS_PER_MS;
+    }
+
+    fn arm_lease_timers(&mut self, now: u64) {
+        if self.lease.lease_time_secs == 0 {
+            self.renew_at = 0;
+            self.rebind_at = 0;
+            self.expire_at = 0;
+        } else {
+            let lease_ticks =
+                (self.lease.lease_time_secs as u64).saturating_mul(1000 * DHCP_TICKS_PER_MS);
+            self.renew_at = now + lease_ticks / 2;
+            self.rebind_at = now + (lease_ticks * 7) / 8;
+            self.expire_at = now + lease_ticks;
+        }
     }
 
     /// Begin a transaction by sending a DISCOVER. Port of `dhcp_start()`.
@@ -248,9 +277,11 @@ impl DhcpClient {
 
         self.lease.assigned_ip = [0; 4];
         self.lease.server_ip = [0; 4];
+        self.lease.lease_time_secs = 0;
         self.retries = 0;
         self.state = DhcpState::Selecting;
         self.arm_retry(now);
+        self.arm_lease_timers(now);
 
         DhcpAction::Send(build_dhcp_frame(
             DHCPDISCOVER,
@@ -262,7 +293,18 @@ impl DhcpClient {
 
     /// `true` once a lease has been bound (`dhcp_is_bound()`).
     pub fn is_bound(&self) -> bool {
-        self.state == DhcpState::Bound
+        matches!(
+            self.state,
+            DhcpState::Bound | DhcpState::Renewing | DhcpState::Rebinding
+        )
+    }
+
+    fn build_renewal_request(&self) -> Vec<u8> {
+        let mut frame = build_dhcp_frame(DHCPREQUEST, self.xid, &self.local_mac, &self.lease);
+        // Set ciaddr (BOOTP offset 12..16) to assigned IP for RFC 2131 renewal/rebind
+        let d = ETHER_HDR_LEN + IP_HDR_LEN + UDP_HDR_LEN;
+        frame[d + 12..d + 16].copy_from_slice(&self.lease.assigned_ip);
+        frame
     }
 
     /// Feed a received DHCP reply frame. Port of `dhcp_input()`.
@@ -316,40 +358,88 @@ impl DhcpClient {
                     &self.lease,
                 ))
             }
-            DhcpState::Requesting if msg_type == DHCPACK => {
+            DhcpState::Requesting | DhcpState::Renewing | DhcpState::Rebinding
+                if msg_type == DHCPACK =>
+            {
+                if yiaddr != [0; 4] {
+                    self.lease.assigned_ip = yiaddr;
+                }
                 self.state = DhcpState::Bound;
+                self.retries = 0;
+                self.arm_lease_timers(now);
                 DhcpAction::None
             }
-            DhcpState::Requesting if msg_type == DHCPNAK => self.start(now),
+            DhcpState::Requesting | DhcpState::Renewing | DhcpState::Rebinding
+                if msg_type == DHCPNAK =>
+            {
+                self.start(now)
+            }
             _ => DhcpAction::None,
         }
     }
 
-    /// Drive retransmissions / timeouts. Port of `dhcp_tick()`.
+    /// Drive retransmissions, lease renewal (T1/T2), and timeouts. Port of `dhcp_tick()`.
     pub fn tick(&mut self, now: u64) -> DhcpAction {
-        if self.state == DhcpState::Bound || self.state == DhcpState::Init {
-            return DhcpAction::None;
-        }
-        if now < self.next_retry_at {
-            return DhcpAction::None;
-        }
-        if self.retries >= DHCP_MAX_RETRIES {
-            return self.start(now);
-        }
+        match self.state {
+            DhcpState::Init => DhcpAction::None,
+            DhcpState::Bound => {
+                if self.lease.lease_time_secs > 0 && now >= self.renew_at {
+                    self.state = DhcpState::Renewing;
+                    self.retries = 0;
+                    self.arm_retry(now);
+                    DhcpAction::Send(self.build_renewal_request())
+                } else {
+                    DhcpAction::None
+                }
+            }
+            DhcpState::Renewing => {
+                if now >= self.rebind_at {
+                    self.state = DhcpState::Rebinding;
+                    self.retries = 0;
+                    self.arm_retry(now);
+                    DhcpAction::Send(self.build_renewal_request())
+                } else if now >= self.next_retry_at {
+                    self.retries = self.retries.saturating_add(1);
+                    self.arm_retry(now);
+                    DhcpAction::Send(self.build_renewal_request())
+                } else {
+                    DhcpAction::None
+                }
+            }
+            DhcpState::Rebinding => {
+                if now >= self.expire_at {
+                    self.start(now)
+                } else if now >= self.next_retry_at {
+                    self.retries = self.retries.saturating_add(1);
+                    self.arm_retry(now);
+                    DhcpAction::Send(self.build_renewal_request())
+                } else {
+                    DhcpAction::None
+                }
+            }
+            DhcpState::Selecting | DhcpState::Requesting => {
+                if now < self.next_retry_at {
+                    return DhcpAction::None;
+                }
+                if self.retries >= DHCP_MAX_RETRIES {
+                    return self.start(now);
+                }
 
-        self.retries += 1;
-        let msg_type = match self.state {
-            DhcpState::Selecting => DHCPDISCOVER,
-            DhcpState::Requesting => DHCPREQUEST,
-            _ => return DhcpAction::None,
-        };
-        self.arm_retry(now);
-        DhcpAction::Send(build_dhcp_frame(
-            msg_type,
-            self.xid,
-            &self.local_mac,
-            &self.lease,
-        ))
+                self.retries += 1;
+                let msg_type = match self.state {
+                    DhcpState::Selecting => DHCPDISCOVER,
+                    DhcpState::Requesting => DHCPREQUEST,
+                    _ => return DhcpAction::None,
+                };
+                self.arm_retry(now);
+                DhcpAction::Send(build_dhcp_frame(
+                    msg_type,
+                    self.xid,
+                    &self.local_mac,
+                    &self.lease,
+                ))
+            }
+        }
     }
 }
 
@@ -531,5 +621,67 @@ mod tests {
         assert_eq!(c.tick(0), DhcpAction::None); // before next_retry_at
         c.state = DhcpState::Bound;
         assert_eq!(c.tick(u64::MAX), DhcpAction::None);
+    }
+
+    #[test]
+    fn lease_renewal_rebinding_and_expiration() {
+        let mut c = DhcpClient::new(MAC);
+        c.start(0);
+        let assigned = [192, 168, 2, 77];
+        let offer = server_reply(
+            c.xid,
+            DHCPOFFER,
+            assigned,
+            &[OPT_SERVER_ID, 4, 192, 168, 2, 1],
+        );
+        c.input(&offer, 10);
+
+        // ACK with 10-second lease time (10 * 1000 * 10 = 100_000 ticks)
+        let lease_secs = 10u32.to_be_bytes();
+        let ack = server_reply(
+            c.xid,
+            DHCPACK,
+            assigned,
+            &[
+                OPT_LEASE_TIME,
+                4,
+                lease_secs[0],
+                lease_secs[1],
+                lease_secs[2],
+                lease_secs[3],
+            ],
+        );
+        assert_eq!(c.input(&ack, 100), DhcpAction::None);
+        assert_eq!(c.state, DhcpState::Bound);
+        assert_eq!(c.lease.lease_time_secs, 10);
+        assert_eq!(c.renew_at, 100 + 50_000);
+        assert_eq!(c.rebind_at, 100 + 87_500);
+        assert_eq!(c.expire_at, 100 + 100_000);
+
+        // Before T1 -> nothing
+        assert_eq!(c.tick(50_099), DhcpAction::None);
+
+        // At T1 -> enters Renewing, remains bound
+        assert!(matches!(c.tick(50_100), DhcpAction::Send(_)));
+        assert_eq!(c.state, DhcpState::Renewing);
+        assert!(c.is_bound());
+
+        // At T2 -> enters Rebinding
+        assert!(matches!(c.tick(87_600), DhcpAction::Send(_)));
+        assert_eq!(c.state, DhcpState::Rebinding);
+        assert!(c.is_bound());
+
+        // ACK during Rebinding re-binds and resets lease timers
+        let ack2 = server_reply(c.xid, DHCPACK, assigned, &[]);
+        assert_eq!(c.input(&ack2, 90_000), DhcpAction::None);
+        assert_eq!(c.state, DhcpState::Bound);
+        assert_eq!(c.renew_at, 90_000 + 50_000);
+
+        // Let lease expire completely -> restarts DISCOVER (Selecting)
+        let _ = c.tick(c.renew_at);
+        let _ = c.tick(c.rebind_at);
+        assert!(matches!(c.tick(c.expire_at), DhcpAction::Send(_)));
+        assert_eq!(c.state, DhcpState::Selecting);
+        assert!(!c.is_bound());
     }
 }

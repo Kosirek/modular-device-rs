@@ -37,22 +37,22 @@ pub struct Endpoint {
     pub remote_ip: [u8; IPV4_ADDRESS_LENGTH],
 }
 
-/// Write a complete Ethernet/IP/UDP frame carrying `data` followed by CR+LF into `out`.
-///
-/// Returns the number of bytes written, or `None` if data is invalid or `out` is too small.
-pub fn build_udp_frame_into(
+/// Internal UDP frame builder supporting both raw binary payloads and CRLF-terminated telemetry.
+fn build_udp_frame_inner(
     data: &[u8],
     local_port: u16,
     remote_port: u16,
     ep: &Endpoint,
     packet_id: u16,
+    append_crlf: bool,
     out: &mut [u8],
 ) -> Option<usize> {
-    if data.is_empty() || data.len() >= PACKET_DATA_SIZE - 2 {
+    let suffix_len = if append_crlf { 2 } else { 0 };
+    if data.is_empty() || data.len() > PACKET_DATA_SIZE - suffix_len {
         return None;
     }
 
-    let payload_length = data.len() + 2; // + CR + LF
+    let payload_length = data.len() + suffix_len;
     let total_len = HDR_LEN + payload_length;
     if out.len() < total_len {
         return None;
@@ -90,10 +90,29 @@ pub fn build_udp_frame_into(
     // ---- Payload (offset 42) ----
     let pl = udp + UDP_HDR_LEN;
     out[pl..pl + data.len()].copy_from_slice(data);
-    out[pl + data.len()] = CR;
-    out[pl + data.len() + 1] = LF;
+    if append_crlf {
+        out[pl + data.len()] = CR;
+        out[pl + data.len() + 1] = LF;
+    }
 
     Some(total_len)
+}
+
+/// Write a complete Ethernet/IP/UDP frame carrying `data` followed by CR+LF into `out`.
+///
+/// Returns the number of bytes written, or `None` if data is invalid or `out` is too small.
+pub fn build_udp_frame_into(
+    data: &[u8],
+    local_port: u16,
+    remote_port: u16,
+    ep: &Endpoint,
+    packet_id: u16,
+    out: &mut [u8],
+) -> Option<usize> {
+    if data.len() >= PACKET_DATA_SIZE - 2 {
+        return None;
+    }
+    build_udp_frame_inner(data, local_port, remote_port, ep, packet_id, true, out)
 }
 
 /// Build a complete Ethernet/IP/UDP frame carrying `data` followed by CR+LF.
@@ -114,6 +133,22 @@ pub fn build_udp_frame(
     let total_len = HDR_LEN + payload_length;
     let mut frame = vec![0u8; total_len];
     build_udp_frame_into(data, local_port, remote_port, ep, 0xD8F4, &mut frame)?;
+    Some(frame)
+}
+
+/// Build a raw Ethernet/IP/UDP frame without appending CR+LF (for binary protocols such as SNTP).
+pub fn build_udp_raw_frame(
+    data: &[u8],
+    local_port: u16,
+    remote_port: u16,
+    ep: &Endpoint,
+) -> Option<Vec<u8>> {
+    if data.is_empty() || data.len() > PACKET_DATA_SIZE {
+        return None;
+    }
+    let total_len = HDR_LEN + data.len();
+    let mut frame = vec![0u8; total_len];
+    build_udp_frame_inner(data, local_port, remote_port, ep, 0xD8F4, false, &mut frame)?;
     Some(frame)
 }
 

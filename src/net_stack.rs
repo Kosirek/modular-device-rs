@@ -5,11 +5,13 @@
 //! [`crate::hal::EthernetDevice`] and manages IP configuration, address resolution,
 //! packet demultiplexing, and UDP transmission.
 
-use crate::arp::{parse_arp, ArpEvent, ArpResolver, ArpState, ARP_FRAME_TYPE};
+use crate::arp::{parse_arp, ArpCache, ArpEvent, ArpResolver, ArpState, ARP_FRAME_TYPE};
 use crate::dhcp::{DhcpAction, DhcpClient, DhcpState, DHCP_CLIENT_PORT};
 use crate::hal::{EthernetConfig, EthernetDevice, HalError, HalResult};
 use crate::net::{is_same_ip, is_same_mac, IPV4_ADDRESS_LENGTH, MAC_ADDRESS_LENGTH};
-use crate::udp::{build_udp_frame, parse_frame, Endpoint, PACKET_BUF_SIZE, UDP_FRAME_TYPE};
+use crate::udp::{
+    build_udp_frame, build_udp_raw_frame, parse_frame, Endpoint, PACKET_BUF_SIZE, UDP_FRAME_TYPE,
+};
 
 #[cfg(not(test))]
 use alloc::vec::Vec;
@@ -53,10 +55,14 @@ pub struct NetworkStack<D: EthernetDevice> {
     current_subnet: [u8; IPV4_ADDRESS_LENGTH],
     current_gateway: [u8; IPV4_ADDRESS_LENGTH],
     arp: ArpResolver,
+    arp_cache: ArpCache,
     dhcp: DhcpClient,
     remote_ip: [u8; IPV4_ADDRESS_LENGTH],
     remote_mac: [u8; MAC_ADDRESS_LENGTH],
     incoming_udp: Vec<ReceivedUdpPacket>,
+    sntp_server: Option<[u8; IPV4_ADDRESS_LENGTH]>,
+    pending_sntp_time: Option<crate::rtc::TimeStruct>,
+    last_sntp_time: Option<crate::rtc::TimeStruct>,
 }
 
 impl<D: EthernetDevice> NetworkStack<D> {
@@ -78,10 +84,14 @@ impl<D: EthernetDevice> NetworkStack<D> {
             current_subnet,
             current_gateway,
             arp: ArpResolver::new(),
+            arp_cache: ArpCache::new(),
             dhcp: DhcpClient::new(local_mac),
             remote_ip,
             remote_mac,
             incoming_udp: Vec::new(),
+            sntp_server: None,
+            pending_sntp_time: None,
+            last_sntp_time: None,
             config,
         }
     }
@@ -146,6 +156,64 @@ impl<D: EthernetDevice> NetworkStack<D> {
         self.arp.state
     }
 
+    /// Access the ARP address translation cache.
+    pub fn arp_cache(&self) -> &ArpCache {
+        &self.arp_cache
+    }
+
+    /// Mutably access the ARP address translation cache.
+    pub fn arp_cache_mut(&mut self) -> &mut ArpCache {
+        &mut self.arp_cache
+    }
+
+    /// `true` if `dest_ip` is the limited broadcast (`255.255.255.255`) or a directed subnet broadcast.
+    fn is_broadcast_ip(&self, dest_ip: &[u8; IPV4_ADDRESS_LENGTH]) -> bool {
+        if *dest_ip == [255, 255, 255, 255] {
+            return true;
+        }
+        let mut is_subnet_bcast = true;
+        let mut has_host_bits = false;
+        for (&dst, &mask) in dest_ip.iter().zip(self.current_subnet.iter()) {
+            let host_mask = !mask;
+            if host_mask != 0 {
+                has_host_bits = true;
+                if (dst & host_mask) != host_mask {
+                    is_subnet_bcast = false;
+                }
+            }
+        }
+        has_host_bits && is_subnet_bcast
+    }
+
+    /// Determine next-hop IPv4 address: targets inside our subnet go direct; external targets route via gateway.
+    pub fn next_hop_ip(&self, dest_ip: &[u8; IPV4_ADDRESS_LENGTH]) -> [u8; IPV4_ADDRESS_LENGTH] {
+        if self.is_broadcast_ip(dest_ip) || self.current_gateway == [0, 0, 0, 0] {
+            return *dest_ip;
+        }
+        let same_subnet = dest_ip
+            .iter()
+            .zip(self.current_ip.iter())
+            .zip(self.current_subnet.iter())
+            .all(|((&dst, &local), &mask)| (dst & mask) == (local & mask));
+        if same_subnet {
+            *dest_ip
+        } else {
+            self.current_gateway
+        }
+    }
+
+    /// Resolve destination Ethernet MAC for `dest_ip` using broadcast detection, subnet routing, and [`ArpCache`].
+    pub fn resolve_mac_for_ip(
+        &self,
+        dest_ip: &[u8; IPV4_ADDRESS_LENGTH],
+    ) -> [u8; MAC_ADDRESS_LENGTH] {
+        if self.is_broadcast_ip(dest_ip) {
+            return [0xFF; MAC_ADDRESS_LENGTH];
+        }
+        let hop = self.next_hop_ip(dest_ip);
+        self.arp_cache.lookup(&hop).unwrap_or(self.remote_mac)
+    }
+
     /// Current target remote IP for telemetry / UDP emissions.
     pub fn remote_ip(&self) -> [u8; IPV4_ADDRESS_LENGTH] {
         self.remote_ip
@@ -164,6 +232,41 @@ impl<D: EthernetDevice> NetworkStack<D> {
     /// Set the destination MAC address for default outgoing UDP frames.
     pub fn set_remote_mac(&mut self, mac: [u8; MAC_ADDRESS_LENGTH]) {
         self.remote_mac = mac;
+    }
+
+    /// Configure optional SNTP server IPv4 address.
+    pub fn set_sntp_server(&mut self, server: Option<[u8; IPV4_ADDRESS_LENGTH]>) {
+        self.sntp_server = server;
+    }
+
+    /// Configured SNTP server IPv4 address, if any.
+    pub fn sntp_server(&self) -> Option<[u8; IPV4_ADDRESS_LENGTH]> {
+        self.sntp_server
+    }
+
+    /// Transmit an SNTPv4 client request packet (48 bytes) to `server_ip` on UDP port 123.
+    pub fn send_sntp_request(&mut self, server_ip: &[u8; IPV4_ADDRESS_LENGTH]) -> HalResult<()> {
+        let req = crate::sntp::build_sntp_request();
+        let remote_mac = self.resolve_mac_for_ip(server_ip);
+        let ep = Endpoint {
+            local_mac: self.config.mac_address,
+            remote_mac,
+            local_ip: self.current_ip,
+            remote_ip: *server_ip,
+        };
+        let frame = build_udp_raw_frame(&req, crate::sntp::NTP_PORT, crate::sntp::NTP_PORT, &ep)
+            .ok_or(HalError::Bus)?;
+        self.device.transmit(&frame)
+    }
+
+    /// Retrieve and clear the latest decoded SNTP timestamp received in [`NetworkStack::poll`].
+    pub fn pop_sntp_sync(&mut self) -> Option<crate::rtc::TimeStruct> {
+        self.pending_sntp_time.take()
+    }
+
+    /// Most recent SNTP-synchronized timestamp observed by the stack, if any.
+    pub fn last_sntp_time(&self) -> Option<crate::rtc::TimeStruct> {
+        self.last_sntp_time
     }
 
     /// Start network services (e.g. initiate DHCP negotiation if enabled).
@@ -191,6 +294,8 @@ impl<D: EthernetDevice> NetworkStack<D> {
             match ether_type {
                 ARP_FRAME_TYPE => {
                     if let Some(arp_pkt) = parse_arp(frame) {
+                        self.arp_cache
+                            .insert(arp_pkt.sender_ip, arp_pkt.sender_mac, now_ticks);
                         match self
                             .arp
                             .handle(&arp_pkt, &self.current_ip, &self.config.mac_address)
@@ -259,6 +364,17 @@ impl<D: EthernetDevice> NetworkStack<D> {
                             let src_ip = [frame[26], frame[27], frame[28], frame[29]];
                             let src_mac =
                                 [frame[6], frame[7], frame[8], frame[9], frame[10], frame[11]];
+                            self.arp_cache.insert(src_ip, src_mac, now_ticks);
+                            if view.src_port == crate::sntp::NTP_PORT
+                                && view.payload.len() >= crate::sntp::NTP_PACKET_LENGTH
+                            {
+                                if let Some(synced) = crate::sntp::parse_sntp_response(view.payload)
+                                {
+                                    self.last_sntp_time = Some(synced);
+                                    self.pending_sntp_time = Some(synced);
+                                    continue;
+                                }
+                            }
                             self.incoming_udp.push(ReceivedUdpPacket {
                                 src_ip,
                                 src_mac,
@@ -326,11 +442,13 @@ impl<D: EthernetDevice> NetworkStack<D> {
     ///
     /// Port of `EmacSendUDP()`.
     pub fn send_udp(&mut self, payload: &[u8], local_port: u16, remote_port: u16) -> HalResult<()> {
+        let remote_ip = self.remote_ip;
+        let remote_mac = self.resolve_mac_for_ip(&remote_ip);
         let ep = Endpoint {
             local_mac: self.config.mac_address,
-            remote_mac: self.remote_mac,
+            remote_mac,
             local_ip: self.current_ip,
-            remote_ip: self.remote_ip,
+            remote_ip,
         };
         let frame = build_udp_frame(payload, local_port, remote_port, &ep).ok_or(HalError::Bus)?;
         self.device.transmit(&frame)
@@ -349,9 +467,10 @@ impl<D: EthernetDevice> NetworkStack<D> {
         remote_ip: &[u8; IPV4_ADDRESS_LENGTH],
         remote_port: u16,
     ) -> HalResult<()> {
+        let remote_mac = self.resolve_mac_for_ip(remote_ip);
         let ep = Endpoint {
             local_mac: self.config.mac_address,
-            remote_mac: self.remote_mac,
+            remote_mac,
             local_ip: self.current_ip,
             remote_ip: *remote_ip,
         };
@@ -574,5 +693,91 @@ mod tests {
         assert_eq!(reply[34], 0);
         assert_eq!(&reply[38..42], &[0x00, 0x42, 0x00, 0x01]);
         assert_eq!(&reply[42..46], b"PING");
+    }
+
+    #[test]
+    fn sntp_request_and_response_sync() {
+        let fake = FakeEthernetDevice::default();
+        let mut stack = NetworkStack::new(fake.clone(), test_config());
+
+        let ntp_ip = [192, 168, 2, 1];
+        stack.send_sntp_request(&ntp_ip).unwrap();
+        assert_eq!(fake.tx_log.borrow().len(), 1);
+        let req_frame = &fake.tx_log.borrow()[0];
+        let req_view = parse_frame(req_frame).unwrap();
+        assert_eq!(req_view.dest_port, crate::sntp::NTP_PORT);
+        assert_eq!(req_view.payload.len(), crate::sntp::NTP_PACKET_LENGTH);
+        assert_eq!(req_view.payload[0], 0x23);
+
+        // Simulate server response from port 123
+        let mut ntp_resp = [0u8; 48];
+        ntp_resp[0] = 0x24; // Mode=4 (Server), VN=4
+        ntp_resp[1] = 1; // Stratum 1
+        let ntp_time: u32 = (1_731_023_130u64 + crate::sntp::NTP_TO_UNIX_SECONDS) as u32;
+        ntp_resp[40..44].copy_from_slice(&ntp_time.to_be_bytes());
+
+        let ep = Endpoint {
+            local_mac: [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF],
+            remote_mac: stack.config().mac_address,
+            local_ip: ntp_ip,
+            remote_ip: stack.current_ip(),
+        };
+        let resp_frame = build_udp_raw_frame(&ntp_resp, 123, 123, &ep).unwrap();
+        fake.push_rx(resp_frame);
+
+        stack.poll(300).unwrap();
+        // Should be consumed as SNTP sync, not queued into incoming_udp
+        assert!(stack.pop_received_udp().is_none());
+        let synced = stack.pop_sntp_sync().expect("sntp synced time");
+        assert_eq!(synced.year, 2024);
+        assert_eq!(synced.month, 11);
+        assert_eq!(synced.day_of_month, 7);
+        assert_eq!(synced.hour, 23);
+        assert_eq!(synced.minute, 45);
+        assert_eq!(synced.second, 30);
+    }
+
+    #[test]
+    fn arp_cache_and_gateway_routing_for_udp() {
+        let fake = FakeEthernetDevice::default();
+        let mut stack = NetworkStack::new(fake.clone(), test_config());
+
+        let gw_ip = [192, 168, 2, 1];
+        let gw_mac = [0x10, 0x20, 0x30, 0x40, 0x50, 0x60];
+        let host_ip = [192, 168, 2, 50];
+        let host_mac = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01];
+
+        // Learn gateway and local host MACs via ARP
+        let arp_gw = build_arp_frame(
+            ArpOp::Request,
+            &[192, 168, 2, 200],
+            &[0xFF; 6],
+            &gw_ip,
+            &gw_mac,
+        );
+        let arp_host = build_arp_frame(
+            ArpOp::Request,
+            &[192, 168, 2, 200],
+            &[0xFF; 6],
+            &host_ip,
+            &host_mac,
+        );
+        fake.push_rx(arp_gw.to_vec());
+        fake.push_rx(arp_host.to_vec());
+        stack.poll(100).unwrap();
+
+        // Send to local host -> uses host_mac
+        stack.send_udp_to(b"LOCAL", 5000, &host_ip, 5000).unwrap();
+        // Send to off-subnet external IP (8.8.8.8) -> routes via gw_mac
+        stack
+            .send_udp_to(b"EXTERN", 5000, &[8, 8, 8, 8], 5000)
+            .unwrap();
+
+        let tx = fake.tx_log.borrow();
+        assert_eq!(tx.len(), 2);
+        assert_eq!(&tx[0][0..6], &host_mac);
+        assert_eq!(&tx[0][30..34], &host_ip);
+        assert_eq!(&tx[1][0..6], &gw_mac);
+        assert_eq!(&tx[1][30..34], &[8, 8, 8, 8]);
     }
 }
