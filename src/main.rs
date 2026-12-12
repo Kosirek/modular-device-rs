@@ -177,6 +177,7 @@ fn main() {
         pressure: Some(r),
         temp: Some(([21.5, 22.0, 23.5], 12.3)),
         rtc: Some(&now),
+        ..Default::default()
     };
     let report = app.step(50000, inputs).expect("app step");
     println!(
@@ -222,6 +223,7 @@ fn main() {
         slot, rec.sequence, rec.data
     );
 
+    app.attach_nvram(nvram);
     let cmd = um_rust::commands::Command::parse("OFFLINE COUNT");
     let reply = app.execute_remote_command(&cmd, Some(&now)).unwrap();
     println!("commands: executed 'OFFLINE COUNT' -> {}", reply.trim_end());

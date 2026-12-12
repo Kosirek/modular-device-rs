@@ -45,6 +45,10 @@ pub const ADC_BASE: usize = 0x4003_4000;
 pub const SSP0_BASE: usize = 0x4008_8000;
 pub const SSP1_BASE: usize = 0x4003_0000;
 
+pub const I2C0_BASE: usize = 0x4001_C000;
+pub const I2C1_BASE: usize = 0x4005_C000;
+pub const I2C2_BASE: usize = 0x400A_0000;
+
 // ---------------------------------------------------------------------------
 // Hardware Register Block Layouts
 // ---------------------------------------------------------------------------
@@ -215,6 +219,35 @@ pub struct SspBlock {
     pub icr: u32,
     /// DMA Control Register.
     pub dmacr: u32,
+}
+
+/// LPC1768 I2C Controller register block (`LPC_I2C0..2`).
+#[repr(C)]
+pub struct I2cBlock {
+    /// I2C Control Set Register (`CONSET`: bit 6=I2EN, 5=STA, 4=STO, 3=SI, 2=AA).
+    pub conset: u32,
+    /// I2C Status Register (`STAT`).
+    pub stat: u32,
+    /// I2C Data Register (`DAT`).
+    pub dat: u32,
+    /// I2C Slave Address Register 0.
+    pub adr0: u32,
+    /// SCH Duty Cycle Register High Half Word.
+    pub sclh: u32,
+    /// SCL Duty Cycle Register Low Half Word.
+    pub scll: u32,
+    /// I2C Control Clear Register (`CONCLR`).
+    pub conclr: u32,
+    /// Monitor mode control register.
+    pub mmctrl: u32,
+    /// I2C Slave Address Registers 1..3.
+    pub adr1: u32,
+    pub adr2: u32,
+    pub adr3: u32,
+    /// Data buffer register.
+    pub data_buffer: u32,
+    /// I2C Slave Address Mask Registers 0..3.
+    pub mask: [u32; 4],
 }
 
 // ---------------------------------------------------------------------------
@@ -492,10 +525,37 @@ impl Lpc17xxRtc {
         Self { raw }
     }
 
+    /// Read and decode current real-time clock structure without requiring mutable access.
+    pub fn peek_time(&self) -> TimeStruct {
+        unsafe {
+            let c0 = read_volatile(&(*self.raw).ctime0);
+            let c1 = read_volatile(&(*self.raw).ctime1);
+            let c2 = read_volatile(&(*self.raw).ctime2);
+            TimeStruct::from_ctime(c0, c1, c2)
+        }
+    }
+
     /// Read and decode current real-time clock structure.
     pub fn current_time(&mut self) -> TimeStruct {
-        let (c0, c1, c2) = self.read_ctime();
-        TimeStruct::from_ctime(c0, c1, c2)
+        self.peek_time()
+    }
+
+    /// Program the hardware RTC counters from `time`, halting/resetting the prescaler cleanly.
+    pub fn set_time(&mut self, time: &TimeStruct) {
+        unsafe {
+            // Halt clock counter and reset internal Clock Tick Counter (CTCRST = bit 1)
+            write_volatile(&mut (*self.raw).ccr, 0x02);
+            write_volatile(&mut (*self.raw).sec, time.second as u32);
+            write_volatile(&mut (*self.raw).min, time.minute as u32);
+            write_volatile(&mut (*self.raw).hour, time.hour as u32);
+            write_volatile(&mut (*self.raw).dom, time.day_of_month as u32);
+            write_volatile(&mut (*self.raw).dow, time.day_of_week as u32);
+            write_volatile(&mut (*self.raw).doy, time.day_of_year as u32);
+            write_volatile(&mut (*self.raw).month, time.month as u32);
+            write_volatile(&mut (*self.raw).year, time.year as u32);
+            // Release reset and enable clock (CLKEN = bit 0)
+            write_volatile(&mut (*self.raw).ccr, 0x01);
+        }
     }
 }
 
@@ -507,6 +567,10 @@ impl RtcRegisters for Lpc17xxRtc {
             let c2 = read_volatile(&(*self.raw).ctime2);
             (c0, c1, c2)
         }
+    }
+
+    fn write_time(&mut self, time: TimeStruct) {
+        self.set_time(&time);
     }
 }
 
@@ -542,12 +606,69 @@ impl MonotonicClock for Lpc17xxTimer {
     }
 }
 
+impl embedded_hal::delay::DelayNs for Lpc17xxTimer {
+    fn delay_ns(&mut self, ns: u32) {
+        if ns == 0 {
+            return;
+        }
+        let us = (ns as u64).div_ceil(1000);
+        let start = self.now_us();
+        while self.now_us().wrapping_sub(start) < us {
+            core::hint::spin_loop();
+        }
+    }
+}
+
+/// LPC1768 EMAC DMA frame descriptor entry (`RX` / `TX`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EmacDescriptor {
+    /// Physical pointer to frame data buffer in AHB SRAM.
+    pub packet: u32,
+    /// Control word (`[10:0]=SIZE-1`, TX flags: `INT` bit 31, `LAST` bit 30, `CRC` bit 29, `PAD` bit 28).
+    pub control: u32,
+}
+
+/// LPC1768 EMAC RX DMA status word entry.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EmacRxStatus {
+    /// Status flags + received size (`[10:0]=RxSize-1`).
+    pub info: u32,
+    pub hash_crc: u32,
+}
+
+/// LPC1768 EMAC TX DMA status word entry.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EmacTxStatus {
+    pub info: u32,
+}
+
+/// Descriptor pointers and ring sizes attached to [`Lpc17xxEmac`] for hardware DMA transfers.
+#[derive(Debug, Clone, Copy)]
+pub struct EmacDmaRings {
+    pub rx_descriptors: *mut EmacDescriptor,
+    pub rx_statuses: *mut EmacRxStatus,
+    pub rx_count: usize,
+    /// Optional contiguous RX buffer pool base (avoids `u32` pointer truncation on 64-bit host tests).
+    pub rx_pool: *mut u8,
+    pub rx_buf_stride: usize,
+    pub tx_descriptors: *mut EmacDescriptor,
+    pub tx_statuses: *mut EmacTxStatus,
+    pub tx_count: usize,
+    /// Optional contiguous TX buffer pool base (avoids `u32` pointer truncation on 64-bit host tests).
+    pub tx_pool: *mut u8,
+    pub tx_buf_stride: usize,
+}
+
 /// EMAC Ethernet transceiver implementing [`EthernetDevice`].
 pub struct Lpc17xxEmac {
     raw: *mut EmacBlock,
     tx_buf: [u8; 1536],
     rx_buf: [u8; 1536],
     rx_len: usize,
+    dma: Option<EmacDmaRings>,
 }
 
 impl Lpc17xxEmac {
@@ -561,6 +682,7 @@ impl Lpc17xxEmac {
             tx_buf: [0; 1536],
             rx_buf: [0; 1536],
             rx_len: 0,
+            dma: None,
         }
     }
 
@@ -574,7 +696,36 @@ impl Lpc17xxEmac {
             tx_buf: [0; 1536],
             rx_buf: [0; 1536],
             rx_len: 0,
+            dma: None,
         }
+    }
+
+    /// Initialize EMAC hardware DMA descriptor rings in AHB SRAM.
+    ///
+    /// # Safety
+    /// All pointers inside `rings` must point to valid DMA-accessible memory
+    /// living for the lifetime of the [`Lpc17xxEmac`] instance, with each
+    /// descriptor's `.packet` pointing to at least a 1536-byte buffer.
+    pub unsafe fn init_dma_rings(&mut self, rings: EmacDmaRings) {
+        if rings.rx_count == 0 || rings.tx_count == 0 {
+            return;
+        }
+        write_volatile(&mut (*self.raw).rx_descriptor, rings.rx_descriptors as u32);
+        write_volatile(&mut (*self.raw).rx_status, rings.rx_statuses as u32);
+        write_volatile(
+            &mut (*self.raw).rx_descriptor_number,
+            (rings.rx_count - 1) as u32,
+        );
+        write_volatile(&mut (*self.raw).rx_consume_index, 0);
+
+        write_volatile(&mut (*self.raw).tx_descriptor, rings.tx_descriptors as u32);
+        write_volatile(&mut (*self.raw).tx_status, rings.tx_statuses as u32);
+        write_volatile(
+            &mut (*self.raw).tx_descriptor_number,
+            (rings.tx_count - 1) as u32,
+        );
+        write_volatile(&mut (*self.raw).tx_produce_index, 0);
+        self.dma = Some(rings);
     }
 
     /// Access raw transmit buffer (for tests/driver setup).
@@ -592,11 +743,33 @@ impl Lpc17xxEmac {
 
 impl EthernetDevice for Lpc17xxEmac {
     fn transmit(&mut self, packet: &[u8]) -> HalResult<()> {
-        if packet.len() > self.tx_buf.len() {
+        if packet.is_empty() || packet.len() > self.tx_buf.len() {
             return Err(HalError::Bus);
         }
-        self.tx_buf[..packet.len()].copy_from_slice(packet);
         unsafe {
+            if let Some(rings) = self.dma {
+                let prod = (read_volatile(&(*self.raw).tx_produce_index) as usize) % rings.tx_count;
+                let desc = &mut *rings.tx_descriptors.add(prod);
+                let dst_ptr = if !rings.tx_pool.is_null() && rings.tx_buf_stride > 0 {
+                    if packet.len() > rings.tx_buf_stride {
+                        return Err(HalError::Bus);
+                    }
+                    rings.tx_pool.add(prod * rings.tx_buf_stride)
+                } else {
+                    desc.packet as usize as *mut u8
+                };
+                if !dst_ptr.is_null() {
+                    let dst = core::slice::from_raw_parts_mut(dst_ptr, packet.len());
+                    dst.copy_from_slice(packet);
+                }
+                // SIZE - 1 | LAST (bit 30) | INT (bit 31) | PAD (bit 28) | CRC (bit 29)
+                desc.control = ((packet.len() as u32 - 1) & 0x7FF) | 0xF000_0000;
+                let next_prod = (prod + 1) % rings.tx_count;
+                write_volatile(&mut (*self.raw).tx_produce_index, next_prod as u32);
+                return Ok(());
+            }
+
+            self.tx_buf[..packet.len()].copy_from_slice(packet);
             // Signal produce index update to hardware DMA
             let prod = read_volatile(&(*self.raw).tx_produce_index);
             write_volatile(&mut (*self.raw).tx_produce_index, prod.wrapping_add(1));
@@ -605,6 +778,32 @@ impl EthernetDevice for Lpc17xxEmac {
     }
 
     fn receive(&mut self, buffer: &mut [u8]) -> HalResult<Option<usize>> {
+        unsafe {
+            if let Some(rings) = self.dma {
+                let prod = (read_volatile(&(*self.raw).rx_produce_index) as usize) % rings.rx_count;
+                let cons = (read_volatile(&(*self.raw).rx_consume_index) as usize) % rings.rx_count;
+                if prod == cons {
+                    return Ok(None);
+                }
+                let status = read_volatile(rings.rx_statuses.add(cons));
+                let frame_len = ((status.info & 0x7FF) as usize) + 1;
+                let desc = *rings.rx_descriptors.add(cons);
+                let src_ptr = if !rings.rx_pool.is_null() && rings.rx_buf_stride > 0 {
+                    rings.rx_pool.add(cons * rings.rx_buf_stride) as *const u8
+                } else {
+                    desc.packet as usize as *const u8
+                };
+                let copy_len = frame_len.min(buffer.len());
+                if !src_ptr.is_null() && copy_len > 0 {
+                    let src = core::slice::from_raw_parts(src_ptr, copy_len);
+                    buffer[..copy_len].copy_from_slice(src);
+                }
+                let next_cons = (cons + 1) % rings.rx_count;
+                write_volatile(&mut (*self.raw).rx_consume_index, next_cons as u32);
+                return Ok(Some(copy_len));
+            }
+        }
+
         if self.rx_len > 0 {
             let len = self.rx_len.min(buffer.len());
             buffer[..len].copy_from_slice(&self.rx_buf[..len]);
@@ -731,6 +930,12 @@ impl Lpc17xxUart {
     }
 }
 
+impl crate::hal::UartRead for Lpc17xxUart {
+    fn read_byte(&mut self) -> Option<u8> {
+        Lpc17xxUart::read_byte(self)
+    }
+}
+
 /// LPC1768 12-bit ADC adapter implementing [`crate::hal::Adc`].
 pub struct Lpc17xxAdc {
     raw: *mut AdcBlock,
@@ -792,6 +997,7 @@ impl crate::hal::Adc for Lpc17xxAdc {
 }
 
 /// LPC1768 Synchronous Serial Port adapter (SPI mode for EEPROM, SD card, sensors).
+#[derive(Clone, Copy)]
 pub struct Lpc17xxSsp {
     raw: *mut SspBlock,
 }
@@ -897,6 +1103,186 @@ impl embedded_hal::spi::SpiDevice for Lpc17xxSsp {
     }
 }
 
+/// SPI device wrapper combining an [`SpiDevice`] bus controller with an active-low chip-select [`OutputPin`].
+pub struct Lpc17xxSpiDevice<S, CS> {
+    bus: S,
+    cs: CS,
+}
+
+impl<S, CS: OutputPin> Lpc17xxSpiDevice<S, CS> {
+    /// Wrap `bus` and drive `cs` high (deasserted) initially.
+    pub fn new(bus: S, mut cs: CS) -> Self {
+        let _ = cs.set_high();
+        Self { bus, cs }
+    }
+}
+
+impl<S: embedded_hal::spi::ErrorType, CS> embedded_hal::spi::ErrorType for Lpc17xxSpiDevice<S, CS> {
+    type Error = S::Error;
+}
+
+impl<S: embedded_hal::spi::SpiDevice, CS: OutputPin> embedded_hal::spi::SpiDevice
+    for Lpc17xxSpiDevice<S, CS>
+{
+    fn transaction(
+        &mut self,
+        operations: &mut [embedded_hal::spi::Operation<'_, u8>],
+    ) -> Result<(), Self::Error> {
+        let _ = self.cs.set_low();
+        let res = self.bus.transaction(operations);
+        let _ = self.cs.set_high();
+        res
+    }
+}
+
+/// LPC1768 I2C Master peripheral adapter (`LPC_I2C0..2`) implementing [`embedded_hal::i2c::I2c`].
+#[derive(Clone, Copy)]
+pub struct Lpc17xxI2c {
+    raw: *mut I2cBlock,
+}
+
+impl Lpc17xxI2c {
+    const I2C_AA: u32 = 1 << 2;
+    const I2C_SI: u32 = 1 << 3;
+    const I2C_STO: u32 = 1 << 4;
+    const I2C_STA: u32 = 1 << 5;
+    const I2C_EN: u32 = 1 << 6;
+
+    /// Point to LPC1768 physical `I2C0..2`.
+    ///
+    /// # Safety
+    /// Must only be called on target hardware where `port` (0..=2) exists.
+    pub const unsafe fn hardware(port: u8) -> Self {
+        let base = match port {
+            0 => I2C0_BASE,
+            1 => I2C1_BASE,
+            _ => I2C2_BASE,
+        };
+        Self {
+            raw: base as *mut I2cBlock,
+        }
+    }
+
+    /// Create from raw pointer for testing.
+    ///
+    /// # Safety
+    /// `raw` must point to a valid, aligned [`I2cBlock`].
+    pub const unsafe fn from_raw(raw: *mut I2cBlock) -> Self {
+        Self { raw }
+    }
+
+    /// Initialize I2C peripheral clock dividers and enable master controller.
+    pub fn init(&mut self, pclk_hz: u32, scl_hz: u32) {
+        let scl_hz = scl_hz.max(1);
+        let half = (pclk_hz / (2 * scl_hz)).max(4);
+        unsafe {
+            write_volatile(&mut (*self.raw).conclr, 0x6C);
+            write_volatile(&mut (*self.raw).sclh, half);
+            write_volatile(&mut (*self.raw).scll, half);
+            write_volatile(&mut (*self.raw).conset, Self::I2C_EN);
+        }
+    }
+
+    fn wait_si(&self) -> HalResult<u32> {
+        let mut timeout = 100_000;
+        unsafe {
+            while (read_volatile(&(*self.raw).conset) & Self::I2C_SI) == 0 {
+                timeout -= 1;
+                if timeout == 0 {
+                    return Err(HalError::Timeout);
+                }
+            }
+            Ok(read_volatile(&(*self.raw).stat) & 0xF8)
+        }
+    }
+
+    fn send_start(&mut self) -> HalResult<u32> {
+        unsafe {
+            write_volatile(&mut (*self.raw).conclr, Self::I2C_SI | Self::I2C_STO);
+            write_volatile(&mut (*self.raw).conset, Self::I2C_STA | Self::I2C_EN);
+            let stat = self.wait_si()?;
+            write_volatile(&mut (*self.raw).conclr, Self::I2C_STA);
+            if stat != 0x08 && stat != 0x10 {
+                return Err(HalError::Bus);
+            }
+            Ok(stat)
+        }
+    }
+
+    fn send_stop(&mut self) {
+        unsafe {
+            write_volatile(&mut (*self.raw).conset, Self::I2C_STO);
+            write_volatile(&mut (*self.raw).conclr, Self::I2C_SI);
+        }
+    }
+}
+
+impl embedded_hal::i2c::ErrorType for Lpc17xxI2c {
+    type Error = HalError;
+}
+
+impl embedded_hal::i2c::I2c for Lpc17xxI2c {
+    fn transaction(
+        &mut self,
+        address: u8,
+        operations: &mut [embedded_hal::i2c::Operation<'_>],
+    ) -> Result<(), Self::Error> {
+        if operations.is_empty() {
+            return Ok(());
+        }
+
+        let res = (|| -> HalResult<()> {
+            for op in operations {
+                self.send_start()?;
+                match op {
+                    embedded_hal::i2c::Operation::Write(bytes) => unsafe {
+                        write_volatile(&mut (*self.raw).dat, ((address << 1) & 0xFE) as u32);
+                        write_volatile(&mut (*self.raw).conclr, Self::I2C_SI);
+                        let stat = self.wait_si()?;
+                        if stat != 0x18 {
+                            return Err(HalError::Nack);
+                        }
+                        for &b in bytes.iter() {
+                            write_volatile(&mut (*self.raw).dat, b as u32);
+                            write_volatile(&mut (*self.raw).conclr, Self::I2C_SI);
+                            let dstat = self.wait_si()?;
+                            if dstat != 0x28 {
+                                return Err(HalError::Nack);
+                            }
+                        }
+                    },
+                    embedded_hal::i2c::Operation::Read(buf) => unsafe {
+                        write_volatile(&mut (*self.raw).dat, ((address << 1) | 0x01) as u32);
+                        write_volatile(&mut (*self.raw).conclr, Self::I2C_SI);
+                        let stat = self.wait_si()?;
+                        if stat != 0x40 {
+                            return Err(HalError::Nack);
+                        }
+                        let len = buf.len();
+                        for (idx, byte_out) in buf.iter_mut().enumerate() {
+                            if idx + 1 < len {
+                                write_volatile(&mut (*self.raw).conset, Self::I2C_AA);
+                            } else {
+                                write_volatile(&mut (*self.raw).conclr, Self::I2C_AA);
+                            }
+                            write_volatile(&mut (*self.raw).conclr, Self::I2C_SI);
+                            let dstat = self.wait_si()?;
+                            if dstat != 0x50 && dstat != 0x58 {
+                                return Err(HalError::Nack);
+                            }
+                            *byte_out = (read_volatile(&(*self.raw).dat) & 0xFF) as u8;
+                        }
+                    },
+                }
+            }
+            Ok(())
+        })();
+
+        self.send_stop();
+        res
+    }
+}
+
 /// Unified LPC1768 peripherals container.
 pub struct Lpc17xxPeripherals {
     pub power_port: Lpc17xxPowerPort,
@@ -908,6 +1294,7 @@ pub struct Lpc17xxPeripherals {
     pub uart: Lpc17xxUart,
     pub adc: Lpc17xxAdc,
     pub ssp: Lpc17xxSsp,
+    pub i2c: Lpc17xxI2c,
 }
 
 impl Lpc17xxPeripherals {
@@ -926,6 +1313,7 @@ impl Lpc17xxPeripherals {
             uart: Lpc17xxUart::hardware(1), // Default GPS UART1
             adc: Lpc17xxAdc::hardware(),
             ssp: Lpc17xxSsp::hardware(0), // Default SSP0
+            i2c: Lpc17xxI2c::hardware(0), // Default I2C0
         }
     }
 }
@@ -1079,6 +1467,27 @@ mod tests {
         assert_eq!(t.hour, 14);
         assert_eq!(t.minute, 30);
         assert_eq!(t.second, 15);
+
+        let new_time = TimeStruct {
+            year: 2026,
+            month: 12,
+            day_of_month: 3,
+            day_of_week: 4,
+            day_of_year: 337,
+            hour: 18,
+            minute: 15,
+            second: 42,
+        };
+        rtc.set_time(&new_time);
+        assert_eq!(block.year, 2026);
+        assert_eq!(block.month, 12);
+        assert_eq!(block.dom, 3);
+        assert_eq!(block.dow, 4);
+        assert_eq!(block.doy, 337);
+        assert_eq!(block.hour, 18);
+        assert_eq!(block.min, 15);
+        assert_eq!(block.sec, 42);
+        assert_eq!(block.ccr, 0x01);
     }
 
     #[test]
@@ -1276,5 +1685,165 @@ mod tests {
         let rx = ssp.transfer_byte(0x5A).unwrap();
         assert_eq!(rx, 0x5A);
         assert_eq!(block.dr, 0x5A);
+    }
+
+    #[test]
+    fn emac_dma_ring_transmit_and_receive() {
+        let mut block = EmacBlock {
+            mac1: 0,
+            mac2: 0,
+            ipgt: 0,
+            ipgr: 0,
+            clrt: 0,
+            maxf: 0,
+            supp: 0,
+            test: 0,
+            mcfg: 0,
+            mcmd: 0,
+            madr: 0,
+            mwtd: 0,
+            mrdd: 0,
+            mind: 0,
+            _pad0: [0; 2],
+            command: 0,
+            status: 0,
+            rx_descriptor: 0,
+            rx_status: 0,
+            rx_descriptor_number: 0,
+            rx_produce_index: 0,
+            rx_consume_index: 0,
+            tx_descriptor: 0,
+            tx_status: 0,
+            tx_descriptor_number: 0,
+            tx_produce_index: 0,
+            tx_consume_index: 0,
+        };
+
+        let mut tx_bufs = [[0u8; 64]; 2];
+        let mut rx_bufs = [[0u8; 64]; 2];
+        let mut tx_descs = [
+            EmacDescriptor {
+                packet: tx_bufs[0].as_mut_ptr() as u32,
+                control: 0,
+            },
+            EmacDescriptor {
+                packet: tx_bufs[1].as_mut_ptr() as u32,
+                control: 0,
+            },
+        ];
+        let mut rx_descs = [
+            EmacDescriptor {
+                packet: rx_bufs[0].as_mut_ptr() as u32,
+                control: 63,
+            },
+            EmacDescriptor {
+                packet: rx_bufs[1].as_mut_ptr() as u32,
+                control: 63,
+            },
+        ];
+        let mut tx_stats = [EmacTxStatus::default(); 2];
+        let mut rx_stats = [EmacRxStatus::default(); 2];
+
+        let mut emac = unsafe { Lpc17xxEmac::from_raw(&mut block) };
+        unsafe {
+            emac.init_dma_rings(EmacDmaRings {
+                rx_descriptors: rx_descs.as_mut_ptr(),
+                rx_statuses: rx_stats.as_mut_ptr(),
+                rx_count: 2,
+                rx_pool: rx_bufs.as_mut_ptr() as *mut u8,
+                rx_buf_stride: 64,
+                tx_descriptors: tx_descs.as_mut_ptr(),
+                tx_statuses: tx_stats.as_mut_ptr(),
+                tx_count: 2,
+                tx_pool: tx_bufs.as_mut_ptr() as *mut u8,
+                tx_buf_stride: 64,
+            });
+        }
+
+        emac.transmit(b"DMA_TX").unwrap();
+        assert_eq!(&tx_bufs[0][..6], b"DMA_TX");
+        assert_eq!(block.tx_produce_index, 1);
+
+        // Inject RX frame into descriptor 0
+        rx_bufs[0][..6].copy_from_slice(b"DMA_RX");
+        unsafe {
+            write_volatile(&mut rx_stats[0].info, 5); // length - 1
+            write_volatile(&mut block.rx_produce_index, 1);
+        }
+
+        let mut out = [0u8; 32];
+        let len = emac.receive(&mut out).unwrap().expect("rx frame");
+        assert_eq!(&out[..len], b"DMA_RX");
+        assert_eq!(block.rx_consume_index, 1);
+        assert_eq!(emac.receive(&mut out).unwrap(), None);
+    }
+
+    #[test]
+    fn i2c_init_and_spi_device_cs() {
+        use embedded_hal::delay::DelayNs;
+        use embedded_hal::i2c::I2c;
+        use embedded_hal::spi::SpiDevice;
+
+        let mut i2c_block = I2cBlock {
+            conset: 0,
+            stat: 0,
+            dat: 0,
+            adr0: 0,
+            sclh: 0,
+            scll: 0,
+            conclr: 0,
+            mmctrl: 0,
+            adr1: 0,
+            adr2: 0,
+            adr3: 0,
+            data_buffer: 0,
+            mask: [0; 4],
+        };
+        let mut i2c = unsafe { Lpc17xxI2c::from_raw(&mut i2c_block) };
+        i2c.init(24_000_000, 100_000);
+        assert_eq!(i2c_block.sclh, 120);
+        assert_eq!(i2c_block.conset, Lpc17xxI2c::I2C_EN);
+        // Empty transaction clears STOP/SI cleanly
+        i2c.transaction(0x19, &mut []).unwrap();
+
+        let mut timer_block = TimerBlock {
+            ir: 0,
+            tcr: 0,
+            tc: 500,
+            pr: 0,
+            pc: 0,
+            mcr: 0,
+            mr0: 0,
+        };
+        let mut timer = unsafe { Lpc17xxTimer::from_raw(&mut timer_block) };
+        timer.delay_ns(0);
+
+        let mut ssp_block = SspBlock {
+            cr0: 0,
+            cr1: 0,
+            dr: 0,
+            sr: (1 << 1) | (1 << 2),
+            cpsr: 0,
+            imsc: 0,
+            ris: 0,
+            mis: 0,
+            icr: 0,
+            dmacr: 0,
+        };
+        let mut gpio_block = GpioBlock {
+            dir: 0,
+            _pad0: [0; 3],
+            mask: 0,
+            pin: 0,
+            set: 0,
+            clr: 0,
+        };
+        let ssp = unsafe { Lpc17xxSsp::from_raw(&mut ssp_block) };
+        let cs = unsafe { Lpc17xxPin::from_raw(&mut gpio_block, 16) };
+        let mut dev = Lpc17xxSpiDevice::new(ssp, cs);
+        let mut buf = [0x9F];
+        dev.transfer_in_place(&mut buf).unwrap();
+        assert_eq!(gpio_block.clr, 1 << 16);
+        assert_eq!(gpio_block.set, 1 << 16);
     }
 }

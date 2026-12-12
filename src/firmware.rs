@@ -10,33 +10,33 @@ extern crate alloc;
 
 use cortex_m_rt::entry;
 use embedded_alloc::LlffHeap as Heap;
+use embedded_sdmmc::{SdCard, VolumeManager};
 
+use um_rust::accelerometer::Accelerometer;
 use um_rust::app::{App, AppConfig, SensorInputs};
+use um_rust::compass::Compass;
 use um_rust::eeprom::Eeprom;
-use um_rust::hal::{EthernetConfig, HalResult, LogSink, MonotonicClock};
+use um_rust::gps::GpsReceiver;
+use um_rust::hal::{EthernetConfig, MonotonicClock, StorageConfig};
+use um_rust::keys::Keypad;
 use um_rust::leds::{Led, LedManager};
-use um_rust::lpc17xx::Lpc17xxPeripherals;
+use um_rust::lpc17xx::{
+    GpioBlock, Lpc17xxPeripherals, Lpc17xxPin, Lpc17xxRtc, Lpc17xxSpiDevice, GPIO0_BASE,
+    GPIO1_BASE, GPIO2_BASE,
+};
 use um_rust::net_stack::NetworkStack;
 use um_rust::nvram::NvramManager;
 use um_rust::phy::{Dp83848, DP83848_DEFAULT_ADDR};
 use um_rust::power::PowerManager;
+use um_rust::storage::{LogRotationPolicy, RtcTimeSource, SdLogSink};
 use um_rust::telemetry::DataLogger;
+use um_rust::temperature::TemperatureSensor;
 
 #[global_allocator]
 static HEAP: Heap = Heap::empty();
 
 /// Size of the heap in bytes. Adjust based on available RAM.
-const HEAP_SIZE: usize = 4096;
-
-struct FirmwareLogSink;
-impl LogSink for FirmwareLogSink {
-    fn write_line(&mut self, _line: &str) -> HalResult<()> {
-        Ok(())
-    }
-    fn flush(&mut self) -> HalResult<()> {
-        Ok(())
-    }
-}
+const HEAP_SIZE: usize = 8192;
 
 /// Advanced panic handler for LPC1768 bare-metal runtime.
 ///
@@ -76,13 +76,20 @@ fn main() -> ! {
     // 1. Initialise LPC1768 hardware peripheral wrappers
     let mut periph = unsafe { Lpc17xxPeripherals::hardware() };
     periph.leds.init_pins();
+    periph.adc.init(4);
+    periph.i2c.init(24_000_000, 100_000);
 
-    // 2. Power up default sensor rails (GPS, Compass, Acc2, SD 3V3, Temp, Pressure)
-    let _power = PowerManager::with_default_board_power(periph.power_port).ok();
+    // 2. Power up default sensor rails (GPIO2.0..7)
+    let mut power = match PowerManager::with_default_board_power(periph.power_port) {
+        Ok(p) => p,
+        Err(_) => loop {
+            cortex_m::asm::wfi();
+        },
+    };
 
     // 3. Status signaling (turn on heartbeat LED)
     let mut leds = LedManager::new(periph.leds);
-    leds.on(Led::Led2).ok();
+    let _ = leds.on(Led::Led2);
 
     // 4. Initialise real-time clock and read boot time
     let rtc_time = periph.rtc.current_time();
@@ -93,29 +100,60 @@ fn main() -> ! {
         phy.is_link_up().unwrap_or(true)
     };
 
-    // 6. Wire into application coordinator
-    let eth_config = EthernetConfig::default();
-    let net = NetworkStack::new(periph.emac, eth_config);
-    let logger = DataLogger::new(FirmwareLogSink);
-    let mut app = App::new(net, logger, AppConfig::default());
-    app.set_phy_link_up(initial_phy_link);
+    // 6. Wire SD card FAT logger via embedded-sdmmc over SSP + Timer delay
+    let sd_cs = unsafe { Lpc17xxPin::from_raw(GPIO0_BASE as *mut GpioBlock, 16) };
+    let sd_spi = Lpc17xxSpiDevice::new(periph.ssp, sd_cs);
+    let sd_card = SdCard::new(sd_spi, periph.timer);
+    let rtc_for_sd = unsafe { Lpc17xxRtc::hardware() };
+    let vm = VolumeManager::new(sd_card, RtcTimeSource::new(move || rtc_for_sd.peek_time()));
+    let sd_sink = SdLogSink::with_config(vm, &StorageConfig::default())
+        .with_rotation_policy(LogRotationPolicy::Daily);
 
-    // 7. Load persistent settings from NVRAM EEPROM if present
-    let eeprom = Eeprom::new(periph.ssp);
+    // 7. Load persistent settings from NVRAM EEPROM and attach backend to App
+    let eeprom_cs = unsafe { Lpc17xxPin::from_raw(GPIO0_BASE as *mut GpioBlock, 6) };
+    let eeprom = Eeprom::new(Lpc17xxSpiDevice::new(periph.ssp, eeprom_cs));
     let mut nvram = NvramManager::new(eeprom);
     let config = nvram.load_config();
-    app.apply_nvram_config(&config);
     let _ = nvram.increment_boot_count();
 
-    app.start(0, &rtc_time).ok();
+    let eth_config = EthernetConfig::default();
+    let net = NetworkStack::new(periph.emac, eth_config);
+    let logger = DataLogger::new(sd_sink);
+    let mut app = App::new(net, logger, AppConfig::default());
+    app.set_phy_link_up(initial_phy_link);
+    app.apply_nvram_config(&config);
+    app.attach_nvram(nvram);
 
-    // 8. Super-loop execution
+    // 8. Sensor & HMI drivers
+    let mut gps = GpsReceiver::new();
+    let mut temp_sensor = TemperatureSensor::new();
+    let mut compass = Compass::new(periph.i2c);
+    let acc_cs = unsafe { Lpc17xxPin::from_raw(GPIO1_BASE as *mut GpioBlock, 21) };
+    let mut acc = Accelerometer::new(Lpc17xxSpiDevice::new(periph.ssp, acc_cs));
+    let _ = acc.configure();
+    let _ = acc.configure_shock_detection(2.5, 2);
+
+    let mut keypad = Keypad::new(
+        unsafe { Lpc17xxPin::from_raw(GPIO2_BASE as *mut GpioBlock, 10) },
+        unsafe { Lpc17xxPin::from_raw(GPIO2_BASE as *mut GpioBlock, 11) },
+        unsafe { Lpc17xxPin::from_raw(GPIO2_BASE as *mut GpioBlock, 12) },
+        unsafe { Lpc17xxPin::from_raw(GPIO2_BASE as *mut GpioBlock, 13) },
+        unsafe { Lpc17xxPin::from_raw(GPIO0_BASE as *mut GpioBlock, 22) },
+    );
+
+    let _ = app.start(0, &rtc_time);
+
+    // 9. Super-loop execution
     let mut last_link_check = 0u64;
+    let mut timer = periph.timer;
     loop {
-        let now_ticks = periph.timer.now_us();
+        let now_ticks = timer.now_us();
 
         // Feed hardware watchdog on every loop iteration
         app.feed_watchdog_feed(&mut periph.watchdog);
+
+        // Drain GPS NMEA stream from UART FIFO
+        gps.poll(&mut periph.uart);
 
         // Periodic PHY link status monitor
         if now_ticks.saturating_sub(last_link_check) >= app.config().link_interval {
@@ -126,7 +164,40 @@ fn main() -> ! {
             }
         }
 
-        app.step(now_ticks, SensorInputs::default()).ok();
+        // Read onboard sensors
+        temp_sensor.update(&mut periph.adc);
+        let acc_sample = acc.read_sample().ok();
+        let shock_event = acc.read_shock_event().ok().flatten();
+        let compass_sample = compass.read().ok();
+        let keys_mask = keypad.read().ok();
+        let now_rtc = periph.rtc.current_time();
+
+        let inputs = SensorInputs {
+            keys: keys_mask,
+            acc: acc_sample,
+            shock: shock_event,
+            compass: compass_sample,
+            gps: Some(gps.data()),
+            temp: Some((temp_sensor.temp, temp_sensor.power_volt)),
+            rtc: Some(&now_rtc),
+            ..Default::default()
+        };
+
+        if let Ok(report) = app.step(now_ticks, inputs) {
+            if let Some(synced) = report.sntp_synced {
+                periph.rtc.set_time(&synced);
+            }
+        }
+
+        // Synchronize hardware GPIO power rails and LED2 heartbeat
+        if power.current_mask() != app.power_mask() {
+            let _ = power.set_mask(app.power_mask());
+        }
+        let _ = if app.led_state() {
+            leds.on(Led::Led2)
+        } else {
+            leds.off(Led::Led2)
+        };
 
         // Check if remote UDP command requested a reboot
         if app.is_reboot_requested() {

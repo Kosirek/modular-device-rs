@@ -33,11 +33,11 @@ tested off-target. This port applies a few principles:
 | `rtc.c`             | `rtc`                  | CTIME decode, FatFs time, ISO formatting         |
 | `timer0.c`          | `timer`                | delay tick rounding                              |
 | `udp.c`             | `udp`                  | frame build/parse, checksum, filtering           |
-| `arp.c`             | `arp`                  | request/reply state machine                      |
-| `dhcp.c`            | `dhcp`                 | DISCOVER→OFFER→REQUEST→ACK, option TLV parsin    |
-| `mainPrg.c ENET_IRQ`| `net_stack`            | packet dispatching (ARP auto-reply, DHCP client, UDP routing) |
-| `mainPrg.c logging` | `telemetry`            | sensor formatting (`DATA.LOG`), pressure record, batched SD logging, sync |
-| `mainPrg.c main()`  | `app`                  | super-loop scheduling, SW1..SW5 keys, telemetry dispatch |
+| `arp.c`             | `arp`                  | request/reply state machine, 8-entry LRU ARP cache |
+| `dhcp.c`            | `dhcp`                 | DISCOVER→OFFER→REQUEST→ACK, T1/T2 lease renewal, option TLV parsing |
+| `mainPrg.c ENET_IRQ`| `net_stack`            | packet dispatching (ARP auto-reply/routing, DHCP client, ICMP ping, SNTP sync, UDP routing) |
+| `mainPrg.c logging` | `telemetry`            | sensor formatting (`DATA.LOG`), pressure record, batched SD logging, auto-rotation, sync |
+| `mainPrg.c main()`  | `app`                  | super-loop scheduling, SW1..SW5 keys, NVRAM fallback, SNTP sync, safety alerts, telemetry dispatch |
 | `25lc1024.c`        | `eeprom`               | SPI command/address sequencing (`embedded-hal` SpiDevice) |
 | `akcelerometr.c`    | `accelerometer`        | signed-axis conversion (`embedded-hal` SpiDevice)|
 | `kompas.c`          | `compass`              | heading/pitch/roll decode (`embedded-hal` I2c)   |
@@ -49,14 +49,14 @@ tested off-target. This port applies a few principles:
 | `wtd.c`             | `watchdog`             | WDTC reload maths + feed sequence                |
 | `logs.c`            | `logs`                 | timestamped line formatting (in-memory sink)     |
 | `mmcbb.c` + `ff.c`  | `storage`              | SD+FAT via `embedded-sdmmc`; append/read `DEBUG.LOG`, RTC timestamping (`RtcTimeSource`), log rotation |
-| `mainPrg.c UDP rx`  | `commands`             | Remote control UDP command parser (PING, STATUS, LOG, ETH, SYNC, POWER, CONFIG, SET INTERVAL, SET IP, OFFLINE, REBOOT, HELP) |
+| `mainPrg.c UDP rx`  | `commands`             | Remote control UDP command parser (PING, STATUS, LOG, ETH, SYNC, POWER, CONFIG, SET INTERVAL/IP/NTP, TIME SYNC, OFFLINE, REBOOT, HELP) |
 | `DP83848 PHY`       | `phy`                  | National DP83848 RMII Ethernet PHY transceiver over MII management bus |
 | `NVRAM / EEPROM`    | `nvram`                | Persistent board configuration, boot counter, crash dumps, and offline telemetry ring buffer |
 | `ICMP (Ping)`       | `icmp`                 | RFC 792 ICMP Echo Request parsing and Echo Reply construction |
 | `SNTP (NTP Sync)`   | `sntp`                 | RFC 4330 SNTPv4 client over UDP (port 123) for automatic RTC synchronization |
 | `1-Wire / DS18B20`  | `onewire` / `ds18b20`  | Dallas 1-Wire bit-banged bus with CRC8 & DS18B20 digital thermometer |
-| `Alert Engine`      | `alerts`               | System safety threshold monitor (battery undervoltage, over-temperature, shock impact) |
-| `LPC17xx registers` | `lpc17xx`              | PAC MMIO register adapters (`Lpc17xxPin`, `PowerPort`, `LedDriver`, `WatchdogFeed`, `RtcRegisters`, `MonotonicClock`, `Emac`, `Uart`, `Adc`, `Ssp`) |
+| `Alert Engine`      | `alerts`               | System safety threshold monitor (battery undervoltage, over-temperature, shock impact, sensor faults) |
+| `LPC17xx registers` | `lpc17xx`              | PAC MMIO register adapters (`Lpc17xxPin`, `PowerPort`, `LedDriver`, `WatchdogFeed`, `RtcRegisters` read/write, `MonotonicClock`/`DelayNs`, DMA `Emac`, `Uart`, `Adc`, `Ssp`/`SpiDevice`, `I2c`) |
 
 ## Try it
 

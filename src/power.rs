@@ -181,6 +181,13 @@ impl<P: PowerPort> PowerManager<P> {
         Ok(())
     }
 
+    /// Write an arbitrary 8-bit power mask to the hardware port and cache it.
+    pub fn set_mask(&mut self, mask: u8) -> HalResult<()> {
+        self.port.write_mask(mask)?;
+        self.current_mask = mask;
+        Ok(())
+    }
+
     /// Energize all peripheral domains.
     pub fn enable_all(&mut self) -> HalResult<()> {
         self.port.write_mask(ALL_POWER_DOMAINS_MASK)?;
