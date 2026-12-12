@@ -95,8 +95,14 @@ pub enum Command {
     OfflineCount,
     /// Dump buffered offline telemetry records (`OFFLINE DUMP [COUNT]`).
     OfflineDump(Option<usize>),
+    /// Dump paginated buffered offline telemetry records (`OFFLINE DUMP <OFFSET> <COUNT>`).
+    OfflineDumpRange { offset: usize, count: usize },
     /// Clear all buffered offline telemetry records (`OFFLINE CLEAR`).
     OfflineClear,
+    /// Trigger an immediate SNTP time synchronization (`TIME SYNC [IP]` or `NTP SYNC [IP]`).
+    TimeSync(Option<[u8; 4]>),
+    /// Configure default SNTP server IPv4 address (`SET NTP <IP>`).
+    SetNtp([u8; 4]),
     /// Request software system reset / reboot (`REBOOT`).
     Reboot,
     /// Query available commands (`HELP` or `?`).
@@ -220,6 +226,29 @@ impl Command {
                 } else {
                     Command::Unknown(trimmed.into())
                 }
+            } else if second.eq_ignore_ascii_case("NTP") {
+                if let Some(ip) = parse_ipv4_addr(third) {
+                    Command::SetNtp(ip)
+                } else {
+                    Command::Unknown(trimmed.into())
+                }
+            } else {
+                Command::Unknown(trimmed.into())
+            }
+        } else if first.eq_ignore_ascii_case("TIME") || first.eq_ignore_ascii_case("NTP") {
+            if second.eq_ignore_ascii_case("SYNC") || second.is_empty() {
+                let server = if third.is_empty() {
+                    None
+                } else {
+                    parse_ipv4_addr(third)
+                };
+                if !third.is_empty() && server.is_none() {
+                    Command::Unknown(trimmed.into())
+                } else {
+                    Command::TimeSync(server)
+                }
+            } else if let Some(ip) = parse_ipv4_addr(second) {
+                Command::SetNtp(ip)
             } else {
                 Command::Unknown(trimmed.into())
             }
@@ -243,8 +272,13 @@ impl Command {
             if second.eq_ignore_ascii_case("COUNT") || second.eq_ignore_ascii_case("STATUS") {
                 Command::OfflineCount
             } else if second.eq_ignore_ascii_case("DUMP") {
-                let limit = third.parse::<usize>().ok();
-                Command::OfflineDump(limit)
+                let first_num = third.parse::<usize>().ok();
+                let second_num = tokens.next().and_then(|t| t.parse::<usize>().ok());
+                match (first_num, second_num) {
+                    (Some(offset), Some(count)) => Command::OfflineDumpRange { offset, count },
+                    (limit, None) => Command::OfflineDump(limit),
+                    (None, Some(_)) => Command::Unknown(trimmed.into()),
+                }
             } else if second.eq_ignore_ascii_case("CLEAR") || second.eq_ignore_ascii_case("RESET") {
                 Command::OfflineClear
             } else {
@@ -339,7 +373,7 @@ pub trait CommandHandler {
     }
 
     /// Return count of buffered offline telemetry records.
-    fn offline_count(&self) -> u32 {
+    fn offline_count(&mut self) -> u32 {
         0
     }
 
@@ -348,10 +382,61 @@ pub trait CommandHandler {
         alloc::vec::Vec::new()
     }
 
+    /// Dump up to `max` buffered offline telemetry records starting from `offset`.
+    fn offline_dump_range(&mut self, offset: usize, max: usize) -> alloc::vec::Vec<String> {
+        self.offline_dump(offset.saturating_add(max))
+            .into_iter()
+            .skip(offset)
+            .take(max)
+            .collect()
+    }
+
     /// Clear all buffered offline telemetry records.
     fn offline_clear(&mut self) -> Result<(), crate::hal::HalError> {
         Ok(())
     }
+
+    /// Configured SNTP server IP, if any.
+    fn ntp_server(&self) -> Option<[u8; 4]> {
+        None
+    }
+
+    /// Configure SNTP server IPv4 address.
+    fn set_ntp_server(&mut self, _ip: [u8; 4]) -> Result<(), crate::hal::HalError> {
+        Ok(())
+    }
+
+    /// Trigger an immediate SNTP request to `server` (or configured default server).
+    fn sync_ntp(&mut self, _server: Option<[u8; 4]>) -> Result<[u8; 4], crate::hal::HalError> {
+        Err(crate::hal::HalError::Nack)
+    }
+}
+
+/// Safe maximum payload size for a single UDP `OFFLINE DUMP` reply
+/// (must stay below `udp::PACKET_DATA_SIZE - 2` = 756 bytes).
+const MAX_UDP_DUMP_BYTES: usize = 700;
+
+fn format_dump_records(records: &[String]) -> String {
+    if records.is_empty() {
+        return String::from("OFFLINE EMPTY");
+    }
+    let mut out = String::new();
+    for (idx, rec) in records.iter().enumerate() {
+        let separator = if idx == 0 { "" } else { "\n" };
+        let remaining = records.len() - idx;
+        let suffix = if remaining > 1 {
+            format!("\n... (+{} more)", remaining)
+        } else {
+            String::from("\n... (+1 more)")
+        };
+        if out.len() + separator.len() + rec.len() + suffix.len() > MAX_UDP_DUMP_BYTES && idx > 0 {
+            out.push_str(&format!("\n... (+{} more)", remaining));
+            break;
+        }
+        out.push_str(separator);
+        out.push_str(rec);
+    }
+    out
 }
 
 /// Execute a [`Command`] against a [`CommandHandler`], returning the formatted reply string.
@@ -450,22 +535,30 @@ pub fn execute_command<H: CommandHandler>(cmd: &Command, handler: &mut H) -> Str
         Command::OfflineDump(max) => {
             let limit = max.unwrap_or(10);
             let records = handler.offline_dump(limit);
-            if records.is_empty() {
-                String::from("OFFLINE EMPTY")
-            } else {
-                records.join("\n")
-            }
+            format_dump_records(&records)
+        }
+        Command::OfflineDumpRange { offset, count } => {
+            let records = handler.offline_dump_range(*offset, *count);
+            format_dump_records(&records)
         }
         Command::OfflineClear => match handler.offline_clear() {
             Ok(()) => String::from("OK OFFLINE CLEARED"),
             Err(_) => String::from("ERR OFFLINE CLEAR FAILED"),
+        },
+        Command::TimeSync(server) => match handler.sync_ntp(*server) {
+            Ok(ip) => format!("OK NTP SYNC {}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]),
+            Err(_) => String::from("ERR NTP SYNC FAILED"),
+        },
+        Command::SetNtp(ip) => match handler.set_ntp_server(*ip) {
+            Ok(()) => format!("OK NTP {}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]),
+            Err(_) => String::from("ERR NTP SET FAILED"),
         },
         Command::Reboot => {
             handler.request_reboot();
             String::from("OK REBOOTING")
         }
         Command::Help => String::from(
-            "COMMANDS: PING, STATUS, LOG <ON|OFF>, ETH <ON|OFF>, SYNC, POWER <STATUS|ALL <ON|OFF>|<DOMAIN> <ON|OFF>>, CONFIG <GET|RESET|SAVE>, SET INTERVAL <TARGET> <MS>, SET IP <IP> [SUBNET] [GW], OFFLINE <COUNT|DUMP [N]|CLEAR>, REBOOT, HELP",
+            "COMMANDS: PING, STATUS, LOG <ON|OFF>, ETH <ON|OFF>, SYNC, POWER <STATUS|ALL <ON|OFF>|<DOMAIN> <ON|OFF>>, CONFIG <GET|RESET|SAVE>, SET INTERVAL <TARGET> <MS>, SET IP <IP> [SUBNET] [GW], SET NTP <IP>, TIME SYNC [IP], OFFLINE <COUNT|DUMP [OFFSET] [N]|CLEAR>, REBOOT, HELP",
         ),
         Command::Unknown(raw) => format!("ERR UNKNOWN COMMAND: {}", raw),
     }
@@ -874,7 +967,7 @@ mod tests {
             fn sync_storage(&mut self) -> Result<(), HalError> {
                 self.base.sync_storage()
             }
-            fn offline_count(&self) -> u32 {
+            fn offline_count(&mut self) -> u32 {
                 self.count
             }
             fn offline_dump(&mut self, max: usize) -> alloc::vec::Vec<String> {
@@ -894,6 +987,13 @@ mod tests {
         assert_eq!(
             Command::parse("OFFLINE DUMP 5"),
             Command::OfflineDump(Some(5))
+        );
+        assert_eq!(
+            Command::parse("OFFLINE DUMP 2 4"),
+            Command::OfflineDumpRange {
+                offset: 2,
+                count: 4
+            }
         );
         assert_eq!(Command::parse("OFFLINE CLEAR"), Command::OfflineClear);
 
@@ -916,10 +1016,106 @@ mod tests {
             "rec1: seq=1 ACC"
         );
         assert_eq!(
+            execute_command(
+                &Command::OfflineDumpRange {
+                    offset: 1,
+                    count: 1
+                },
+                &mut h
+            ),
+            "rec2: seq=2 TEMP"
+        );
+
+        // Verify UDP payload cap on very large dump sets
+        let big_records = alloc::vec![String::from(&"X".repeat(120)); 30];
+        let mut h_big = OfflineMock {
+            base: MockHandler::default(),
+            count: 30,
+            records: big_records,
+            cleared: false,
+        };
+        let big_reply = execute_command(&Command::OfflineDump(Some(30)), &mut h_big);
+        assert!(big_reply.len() <= MAX_UDP_DUMP_BYTES);
+        assert!(big_reply.contains("... (+"));
+
+        assert_eq!(
             execute_command(&Command::OfflineClear, &mut h),
             "OK OFFLINE CLEARED"
         );
         assert!(h.cleared);
         assert_eq!(h.count, 0);
+    }
+
+    #[test]
+    fn parse_and_execute_ntp_commands() {
+        struct NtpMock {
+            base: MockHandler,
+            server: Option<[u8; 4]>,
+            synced_to: Option<[u8; 4]>,
+        }
+        impl CommandHandler for NtpMock {
+            fn is_sd_enabled(&self) -> bool {
+                self.base.is_sd_enabled()
+            }
+            fn set_sd_enabled(&mut self, enabled: bool) {
+                self.base.set_sd_enabled(enabled)
+            }
+            fn is_eth_enabled(&self) -> bool {
+                self.base.is_eth_enabled()
+            }
+            fn set_eth_enabled(&mut self, enabled: bool) {
+                self.base.set_eth_enabled(enabled)
+            }
+            fn current_ip(&self) -> [u8; 4] {
+                self.base.current_ip()
+            }
+            fn rtc_string(&self) -> Option<String> {
+                self.base.rtc_string()
+            }
+            fn sync_storage(&mut self) -> Result<(), HalError> {
+                self.base.sync_storage()
+            }
+            fn ntp_server(&self) -> Option<[u8; 4]> {
+                self.server
+            }
+            fn set_ntp_server(&mut self, ip: [u8; 4]) -> Result<(), HalError> {
+                self.server = Some(ip);
+                Ok(())
+            }
+            fn sync_ntp(&mut self, server: Option<[u8; 4]>) -> Result<[u8; 4], HalError> {
+                let target = server.or(self.server).ok_or(HalError::Nack)?;
+                self.synced_to = Some(target);
+                Ok(target)
+            }
+        }
+
+        assert_eq!(Command::parse("TIME SYNC"), Command::TimeSync(None));
+        assert_eq!(
+            Command::parse("NTP SYNC 192.168.1.5"),
+            Command::TimeSync(Some([192, 168, 1, 5]))
+        );
+        assert_eq!(
+            Command::parse("SET NTP 10.0.0.1"),
+            Command::SetNtp([10, 0, 0, 1])
+        );
+
+        let mut h = NtpMock {
+            base: MockHandler::default(),
+            server: None,
+            synced_to: None,
+        };
+        assert_eq!(
+            execute_command(&Command::TimeSync(None), &mut h),
+            "ERR NTP SYNC FAILED"
+        );
+        assert_eq!(
+            execute_command(&Command::SetNtp([192, 168, 2, 1]), &mut h),
+            "OK NTP 192.168.2.1"
+        );
+        assert_eq!(
+            execute_command(&Command::TimeSync(None), &mut h),
+            "OK NTP SYNC 192.168.2.1"
+        );
+        assert_eq!(h.synced_to, Some([192, 168, 2, 1]));
     }
 }

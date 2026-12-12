@@ -8,18 +8,21 @@
 //! * Ethernet network polling (ARP, DHCP, and incoming UDP packet queue).
 //! * Status LED toggling on compass/GPS emission ticks.
 
-use crate::accelerometer::AccSample;
+use crate::accelerometer::{AccSample, ShockEvent};
 use crate::compass::Orientation;
 use crate::gps::GpsData;
 use crate::hal::{EthernetDevice, HalResult, LogSink, WatchdogFeed};
 use crate::keys::{KEY_SW1, KEY_SW2, KEY_SW3, KEY_SW4, KEY_SW5};
 use crate::net_stack::{NetworkStack, ReceivedUdpPacket};
+use crate::nvram::NvramBackend;
 use crate::pressure::PressureReading;
 use crate::rtc::TimeStruct;
 use crate::telemetry::{DataLogger, TelemetryRecord};
 
 #[cfg(not(test))]
-use alloc::vec::Vec;
+use alloc::{boxed::Box, format, vec::Vec};
+#[cfg(test)]
+use std::boxed::Box;
 
 /// Accelerometer sample emission interval matching `ACC_TIME` in `mainPgr.h` (5000 ticks = 500 ms).
 pub const DEFAULT_ACC_INTERVAL: u64 = 5000;
@@ -41,6 +44,9 @@ pub const DEFAULT_FILE_SYNC_INTERVAL: u64 = 50000;
 
 /// Network link check interval matching `LINK_TIME` in `mainPgr.h` (5000 ticks = 500 ms).
 pub const DEFAULT_LINK_INTERVAL: u64 = 5000;
+
+/// Default periodic SNTP synchronization interval (36,000,000 ticks = 1 hour at 100 us/tick).
+pub const DEFAULT_NTP_SYNC_INTERVAL: u64 = 36_000_000;
 
 /// Default UDP local source port matching `mainPrg.c`.
 pub const DEFAULT_LOCAL_PORT: u16 = 22223;
@@ -74,6 +80,10 @@ pub struct AppConfig {
     pub remote_port: u16,
     /// Local UDP port listening for remote control commands.
     pub command_port: u16,
+    /// Optional SNTP server IPv4 address for periodic time synchronization.
+    pub ntp_server: Option<[u8; 4]>,
+    /// Interval between automatic SNTP requests (ticks). Zero disables periodic requests.
+    pub ntp_sync_interval: u64,
 }
 
 impl Default for AppConfig {
@@ -89,6 +99,8 @@ impl Default for AppConfig {
             local_port: DEFAULT_LOCAL_PORT,
             remote_port: DEFAULT_REMOTE_PORT,
             command_port: DEFAULT_COMMAND_PORT,
+            ntp_server: None,
+            ntp_sync_interval: DEFAULT_NTP_SYNC_INTERVAL,
         }
     }
 }
@@ -106,6 +118,8 @@ impl From<&crate::nvram::NvramConfig> for AppConfig {
             local_port: cfg.local_port,
             remote_port: cfg.remote_port,
             command_port: cfg.command_port,
+            ntp_server: None,
+            ntp_sync_interval: DEFAULT_NTP_SYNC_INTERVAL,
         }
     }
 }
@@ -133,6 +147,8 @@ pub struct AppState {
     pub key_deadline: u64,
     /// Next scheduled tick for SD card sync and timestamp emission.
     pub file_sync_deadline: u64,
+    /// Next scheduled tick for periodic SNTP request.
+    pub ntp_sync_deadline: u64,
 }
 
 impl AppState {
@@ -149,6 +165,7 @@ impl AppState {
             pressure_deadline: start_ticks + config.pressure_interval,
             key_deadline: start_ticks + config.key_interval,
             file_sync_deadline: start_ticks + config.file_sync_interval,
+            ntp_sync_deadline: start_ticks + config.ntp_sync_interval,
         }
     }
 
@@ -226,6 +243,8 @@ pub struct StepReport {
     pub commands_executed: usize,
     /// Number of threshold safety alerts generated during this step.
     pub alerts_generated: usize,
+    /// New RTC timestamp received via SNTP during this step, if any.
+    pub sntp_synced: Option<TimeStruct>,
 }
 
 /// Sensor inputs and peripheral readings passed into a super-loop step.
@@ -235,14 +254,20 @@ pub struct SensorInputs<'a> {
     pub keys: Option<u8>,
     /// Latest accelerometer reading.
     pub acc: Option<AccSample>,
+    /// Hardware shock/impact event detected by accelerometer INT1.
+    pub shock: Option<ShockEvent>,
     /// Latest electronic compass orientation.
     pub compass: Option<Orientation>,
     /// Latest decoded GPS data.
     pub gps: Option<&'a GpsData>,
     /// Latest 3-channel temperatures and supply voltage.
     pub temp: Option<([f32; 3], f32)>,
+    /// Latest external 1-Wire (DS18B20) temperature reading in °C.
+    pub ext_temp_c: Option<f32>,
     /// Latest barometric pressure and sensor temperature.
     pub pressure: Option<PressureReading>,
+    /// Optional sensor communication fault indicator to emit an alert for.
+    pub sensor_fault: Option<&'static str>,
     /// Current RTC timestamp for periodic log sync.
     pub rtc: Option<&'a TimeStruct>,
 }
@@ -257,12 +282,16 @@ pub struct App<D: EthernetDevice, S: LogSink> {
     reboot_requested: bool,
     phy_link_up: bool,
     alerts: crate::alerts::AlertEngine,
+    nvram: Option<Box<dyn NvramBackend>>,
+    offline_seq: u32,
+    last_synced_rtc: Option<TimeStruct>,
 }
 
 impl<D: EthernetDevice, S: LogSink> App<D, S> {
     /// Create a new application instance with the given network stack, data logger, and configuration.
-    pub fn new(net: NetworkStack<D>, logger: DataLogger<S>, config: AppConfig) -> Self {
+    pub fn new(mut net: NetworkStack<D>, logger: DataLogger<S>, config: AppConfig) -> Self {
         let state = AppState::new(0, &config);
+        net.set_sntp_server(config.ntp_server);
         Self {
             net,
             logger,
@@ -272,7 +301,37 @@ impl<D: EthernetDevice, S: LogSink> App<D, S> {
             reboot_requested: false,
             phy_link_up: true,
             alerts: crate::alerts::AlertEngine::default(),
+            nvram: None,
+            offline_seq: 0,
+            last_synced_rtc: None,
         }
+    }
+
+    /// Configure the SNTP server IPv4 address for time synchronization.
+    pub fn set_ntp_server(&mut self, ip: Option<[u8; 4]>) {
+        self.config.ntp_server = ip;
+        self.net.set_sntp_server(ip);
+    }
+
+    /// Latest RTC time synchronized via SNTP, if any.
+    pub fn last_synced_rtc(&self) -> Option<TimeStruct> {
+        self.last_synced_rtc
+    }
+
+    /// Attach a persistent NVRAM backend (EEPROM/FRAM) during construction.
+    pub fn with_nvram<B: NvramBackend + 'static>(mut self, nvram: B) -> Self {
+        self.nvram = Some(Box::new(nvram));
+        self
+    }
+
+    /// Attach or replace the persistent NVRAM backend at runtime.
+    pub fn attach_nvram<B: NvramBackend + 'static>(&mut self, nvram: B) {
+        self.nvram = Some(Box::new(nvram));
+    }
+
+    /// Check whether an NVRAM backend is currently attached.
+    pub fn has_nvram(&self) -> bool {
+        self.nvram.is_some()
     }
 
     /// Access the threshold alert engine.
@@ -594,13 +653,14 @@ impl<D: EthernetDevice, S: LogSink> App<D, S> {
         }
     }
 
-    /// Perform periodic SD card sync and timestamp write if scheduled and `sd_on` is active.
+    /// Perform periodic SD card sync, log rotation check, and timestamp write if scheduled and `sd_on` is active.
     ///
     /// Returns `Ok(true)` if sync was performed.
     pub fn sync_storage(&mut self, now_ticks: u64, rtc: &TimeStruct) -> HalResult<bool> {
         if now_ticks >= self.state.file_sync_deadline && self.state.sd_on {
             self.state.file_sync_deadline = now_ticks + self.config.file_sync_interval;
             self.logger.sync()?;
+            let _ = self.logger.rotate_if_needed(Some(rtc))?;
             self.logger.log_timestamp(rtc)?;
             Ok(true)
         } else {
@@ -660,6 +720,24 @@ impl<D: EthernetDevice, S: LogSink> App<D, S> {
             fn config_string(&self) -> Option<alloc::string::String> {
                 Some(self.app.config_summary())
             }
+            fn save_config(&mut self) -> Result<(), crate::hal::HalError> {
+                let base = self.app.nvram.as_mut().map(|nv| nv.load_config());
+                let cfg = self.app.export_nvram_config(base.as_ref());
+                if let Some(ref mut nv) = self.app.nvram {
+                    nv.save_config(&cfg)
+                } else {
+                    Err(crate::hal::HalError::Nack)
+                }
+            }
+            fn reset_config(&mut self) -> Result<(), crate::hal::HalError> {
+                let defaults = crate::nvram::NvramConfig::default_board();
+                self.app.apply_nvram_config(&defaults);
+                if let Some(ref mut nv) = self.app.nvram {
+                    nv.save_config(&defaults)
+                } else {
+                    Ok(())
+                }
+            }
             fn request_reboot(&mut self) {
                 self.app.request_reboot();
             }
@@ -687,6 +765,61 @@ impl<D: EthernetDevice, S: LogSink> App<D, S> {
                     alloc::string::String::from("DOWN")
                 })
             }
+            fn offline_count(&mut self) -> u32 {
+                self.app
+                    .nvram
+                    .as_mut()
+                    .map(|nv| nv.count_offline_records())
+                    .unwrap_or(0)
+            }
+            fn offline_dump(&mut self, max: usize) -> alloc::vec::Vec<alloc::string::String> {
+                self.offline_dump_range(0, max)
+            }
+            fn offline_dump_range(
+                &mut self,
+                offset: usize,
+                max: usize,
+            ) -> alloc::vec::Vec<alloc::string::String> {
+                let Some(ref mut nv) = self.app.nvram else {
+                    return alloc::vec::Vec::new();
+                };
+                nv.dump_offline_telemetry_range(offset, max)
+                    .into_iter()
+                    .map(|rec| {
+                        if let Some(ts) = rec.timestamp {
+                            format!("#{} [{}] {}", rec.sequence, ts.to_iso(), rec.data)
+                        } else {
+                            format!("#{} {}", rec.sequence, rec.data)
+                        }
+                    })
+                    .collect()
+            }
+            fn offline_clear(&mut self) -> Result<(), crate::hal::HalError> {
+                if let Some(ref mut nv) = self.app.nvram {
+                    nv.clear_offline_telemetry()?;
+                    self.app.offline_seq = 0;
+                    Ok(())
+                } else {
+                    Err(crate::hal::HalError::Nack)
+                }
+            }
+            fn ntp_server(&self) -> Option<[u8; 4]> {
+                self.app.config.ntp_server
+            }
+            fn set_ntp_server(&mut self, ip: [u8; 4]) -> Result<(), crate::hal::HalError> {
+                self.app.set_ntp_server(Some(ip));
+                Ok(())
+            }
+            fn sync_ntp(
+                &mut self,
+                server: Option<[u8; 4]>,
+            ) -> Result<[u8; 4], crate::hal::HalError> {
+                let target = server
+                    .or(self.app.config.ntp_server)
+                    .unwrap_or_else(|| self.app.net.gateway());
+                self.app.net.send_sntp_request(&target)?;
+                Ok(target)
+            }
         }
 
         let mut handler = Handler { app: self, rtc };
@@ -697,18 +830,37 @@ impl<D: EthernetDevice, S: LogSink> App<D, S> {
     pub fn step<'a>(&mut self, now_ticks: u64, inputs: SensorInputs<'a>) -> HalResult<StepReport> {
         let mut report = StepReport::default();
 
-        // 1. Network polling (DHCP/ARP ticks + packet dispatch)
+        // 1. Network polling (DHCP/ARP/ICMP/SNTP + packet dispatch)
         let rx_pkts = self.poll_network(now_ticks)?;
         report.network_polled = true;
         report.received_packets = rx_pkts.len();
 
-        // 1b. Remote command execution
+        // 1a. Check if an SNTP time synchronization response arrived
+        if let Some(synced) = self.net.pop_sntp_sync() {
+            self.last_synced_rtc = Some(synced);
+            report.sntp_synced = Some(synced);
+        }
+
+        // 1b. Periodic SNTP request if configured and interval elapsed
+        if let Some(ntp_ip) = self.config.ntp_server {
+            if self.config.ntp_sync_interval > 0
+                && self.state.eth_on
+                && self.phy_link_up
+                && now_ticks >= self.state.ntp_sync_deadline
+            {
+                self.state.ntp_sync_deadline = now_ticks + self.config.ntp_sync_interval;
+                let _ = self.net.send_sntp_request(&ntp_ip);
+            }
+        }
+
+        // 1c. Remote command execution
+        let effective_rtc = inputs.rtc.copied().or(self.last_synced_rtc);
         for pkt in &rx_pkts {
             if pkt.dest_port == self.config.command_port || pkt.dest_port == self.config.local_port
             {
                 if let Ok(cmd_str) = pkt.as_str() {
                     let cmd = crate::commands::Command::parse(cmd_str);
-                    let reply = self.execute_remote_command(&cmd, inputs.rtc)?;
+                    let reply = self.execute_remote_command(&cmd, effective_rtc.as_ref())?;
                     self.net
                         .send_udp_reply(reply.as_bytes(), pkt, self.config.local_port)?;
                     report.commands_executed += 1;
@@ -721,9 +873,16 @@ impl<D: EthernetDevice, S: LogSink> App<D, S> {
             report.keys_scanned = self.scan_keys(now_ticks, keys);
         }
 
-        // 3. Accelerometer telemetry
+        // 3. Accelerometer telemetry & shock interrupt alert
         if let Some(ref sample) = inputs.acc {
             report.acc_emitted = self.emit_accelerometer(now_ticks, sample)?;
+        }
+        if let Some(ref shock) = inputs.shock {
+            if let Some(alert) = self.alerts.check_hardware_shock(shock, inputs.rtc) {
+                let rec = TelemetryRecord::Custom(alert.format_line());
+                let _ = self.dispatch_record_with_rtc(&rec, inputs.rtc);
+                report.alerts_generated += 1;
+            }
         }
 
         // 4. Compass, GPS, and LED toggling
@@ -737,15 +896,32 @@ impl<D: EthernetDevice, S: LogSink> App<D, S> {
 
             if let Some(alert) = self.alerts.check_battery(pwr, inputs.rtc) {
                 let rec = TelemetryRecord::Custom(alert.format_line());
-                let _ = self.dispatch_record(&rec);
+                let _ = self.dispatch_record_with_rtc(&rec, inputs.rtc);
                 report.alerts_generated += 1;
             }
 
             for alert in self.alerts.check_temperatures(&temp, inputs.rtc) {
                 let rec = TelemetryRecord::Custom(alert.format_line());
-                let _ = self.dispatch_record(&rec);
+                let _ = self.dispatch_record_with_rtc(&rec, inputs.rtc);
                 report.alerts_generated += 1;
             }
+        }
+
+        // 5b. External 1-Wire (DS18B20) temperature threshold alert
+        if let Some(ext_temp) = inputs.ext_temp_c {
+            if let Some(alert) = self.alerts.check_ext_temperature(ext_temp, inputs.rtc) {
+                let rec = TelemetryRecord::Custom(alert.format_line());
+                let _ = self.dispatch_record_with_rtc(&rec, inputs.rtc);
+                report.alerts_generated += 1;
+            }
+        }
+
+        // 5c. Sensor communication fault alert
+        if let Some(sensor_name) = inputs.sensor_fault {
+            let alert = self.alerts.report_sensor_fault(sensor_name, inputs.rtc);
+            let rec = TelemetryRecord::Custom(alert.format_line());
+            let _ = self.dispatch_record_with_rtc(&rec, inputs.rtc);
+            report.alerts_generated += 1;
         }
 
         // 6. Barometric pressure telemetry
@@ -761,15 +937,50 @@ impl<D: EthernetDevice, S: LogSink> App<D, S> {
         Ok(report)
     }
 
-    /// Internal dispatch routing a telemetry record to SD card and/or Ethernet.
+    /// Internal dispatch routing a telemetry record to SD card, Ethernet, and/or offline NVRAM fallback.
     fn dispatch_record(&mut self, record: &TelemetryRecord) -> HalResult<()> {
+        self.dispatch_record_with_rtc(record, None)
+    }
+
+    fn dispatch_record_with_rtc(
+        &mut self,
+        record: &TelemetryRecord,
+        rtc: Option<&TimeStruct>,
+    ) -> HalResult<()> {
+        let mut sd_failed = false;
+        let mut eth_failed = false;
+        let mut sd_err = None;
+
         if self.state.sd_on {
-            self.logger.log_record(record)?;
+            if let Err(e) = self.logger.log_record(record) {
+                sd_failed = true;
+                sd_err = Some(e);
+            }
         }
-        if self.state.eth_on {
+        if self.state.eth_on && self.phy_link_up {
             let s = record.to_telemetry_string();
-            self.net
-                .send_str(&s, self.config.local_port, self.config.remote_port)?;
+            if self
+                .net
+                .send_str(&s, self.config.local_port, self.config.remote_port)
+                .is_err()
+            {
+                eth_failed = true;
+            }
+        }
+
+        let need_offline_fallback = sd_failed
+            || (!self.state.sd_on && (!self.state.eth_on || !self.phy_link_up || eth_failed));
+
+        if need_offline_fallback {
+            if let Some(ref mut nv) = self.nvram {
+                let seq = self.offline_seq;
+                self.offline_seq = self.offline_seq.wrapping_add(1);
+                let _ = nv.log_offline_telemetry(seq, &record.to_telemetry_string(), rtc);
+            }
+        }
+
+        if let Some(err) = sd_err {
+            return Err(err);
         }
         Ok(())
     }
@@ -1066,6 +1277,7 @@ mod tests {
                 temperature: 24.5,
             }),
             rtc: Some(&rtc),
+            ..Default::default()
         };
 
         // Advance to tick 50000 (triggers all periodic tasks)
@@ -1210,5 +1422,143 @@ mod tests {
         let text = lines.join("\n");
         assert!(text.contains("ALERT: LOW_VOLTAGE 10.20V"));
         assert!(text.contains("ALERT: OVER_TEMP ch1=65.0C"));
+    }
+
+    #[test]
+    fn nvram_commands_and_offline_fallback_work_through_app() {
+        let (mut app, _eth, _sink) = test_app();
+        let nvram = crate::nvram::NvramManager::new(crate::nvram::InMemoryNvram::default());
+        app.attach_nvram(nvram);
+
+        let rtc = sample_rtc();
+        app.start(0, &rtc).unwrap();
+
+        // Modify interval and save to NVRAM via command
+        let _ = app
+            .execute_remote_command(
+                &crate::commands::Command::SetInterval(crate::commands::IntervalTarget::Acc, 777),
+                Some(&rtc),
+            )
+            .unwrap();
+        assert_eq!(
+            app.execute_remote_command(&crate::commands::Command::ConfigSave, Some(&rtc))
+                .unwrap(),
+            "OK CONFIG SAVED"
+        );
+
+        // Disable SD and bring PHY link down -> telemetry should fall back to offline NVRAM buffer
+        app.set_sd_enabled(false);
+        app.set_phy_link_up(false);
+        let inputs = SensorInputs {
+            acc: Some(AccSample {
+                x: 11,
+                y: 22,
+                z: 33,
+            }),
+            rtc: Some(&rtc),
+            ..Default::default()
+        };
+        let report = app.step(5000, inputs).unwrap();
+        assert!(report.acc_emitted);
+
+        // Remote OFFLINE COUNT and OFFLINE DUMP should return actual stored record!
+        assert_eq!(
+            app.execute_remote_command(&crate::commands::Command::OfflineCount, Some(&rtc))
+                .unwrap(),
+            "OFFLINE count=1"
+        );
+        let dumped = app
+            .execute_remote_command(&crate::commands::Command::OfflineDump(Some(5)), Some(&rtc))
+            .unwrap();
+        assert!(dumped.contains("Accelerometer-X11,Y22,Z33*"));
+
+        // Clear offline buffer
+        assert_eq!(
+            app.execute_remote_command(&crate::commands::Command::OfflineClear, Some(&rtc))
+                .unwrap(),
+            "OK OFFLINE CLEARED"
+        );
+        assert_eq!(
+            app.execute_remote_command(&crate::commands::Command::OfflineCount, Some(&rtc))
+                .unwrap(),
+            "OFFLINE count=0"
+        );
+
+        // CONFIG RESET restores defaults
+        assert_eq!(
+            app.execute_remote_command(&crate::commands::Command::ConfigReset, Some(&rtc))
+                .unwrap(),
+            "OK CONFIG RESET TO DEFAULTS"
+        );
+        assert_ne!(app.config().acc_interval, 777);
+    }
+
+    #[test]
+    fn shock_ext_temp_and_sensor_fault_alerts_in_step() {
+        let (mut app, _eth, sink) = test_app();
+        let rtc = sample_rtc();
+        app.start(0, &rtc).unwrap();
+
+        let inputs = SensorInputs {
+            shock: Some(ShockEvent {
+                active: true,
+                x_high: true,
+                y_high: false,
+                z_high: true,
+            }),
+            ext_temp_c: Some(72.5),
+            sensor_fault: Some("DS18B20"),
+            rtc: Some(&rtc),
+            ..Default::default()
+        };
+
+        let report = app.step(1000, inputs).unwrap();
+        assert_eq!(report.alerts_generated, 3);
+
+        let text = sink.lines.borrow().join("\n");
+        assert!(text.contains("ALERT: SHOCK_INT X=1 Y=0 Z=1*"));
+        assert!(text.contains("ALERT: OVER_TEMP ch3=72.5C"));
+        assert!(text.contains("ALERT: SENSOR_FAULT DS18B20*"));
+    }
+
+    #[test]
+    fn sntp_remote_sync_and_automatic_poll_updates_report() {
+        let (mut app, eth, _sink) = test_app();
+        app.start(0, &sample_rtc()).unwrap();
+
+        // Set NTP server remotely via command
+        let res = app
+            .execute_remote_command(&crate::commands::Command::SetNtp([192, 168, 2, 10]), None)
+            .unwrap();
+        assert_eq!(res, "OK NTP 192.168.2.10");
+
+        // Trigger immediate sync
+        let res = app
+            .execute_remote_command(&crate::commands::Command::TimeSync(None), None)
+            .unwrap();
+        assert_eq!(res, "OK NTP SYNC 192.168.2.10");
+        assert_eq!(eth.tx_frames.borrow().len(), 1);
+
+        // Push simulated SNTP response into RX queue
+        let mut ntp_resp = [0u8; 48];
+        ntp_resp[0] = 0x24;
+        ntp_resp[1] = 2;
+        let ntp_time: u32 = (1_731_023_130u64 + crate::sntp::NTP_TO_UNIX_SECONDS) as u32;
+        ntp_resp[40..44].copy_from_slice(&ntp_time.to_be_bytes());
+        let ep = crate::udp::Endpoint {
+            local_mac: [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF],
+            remote_mac: [0x00, 0x11, 0x22, 0x33, 0x44, 0x55],
+            local_ip: [192, 168, 2, 10],
+            remote_ip: [192, 168, 2, 101],
+        };
+        let frame = crate::udp::build_udp_raw_frame(&ntp_resp, 123, 123, &ep).unwrap();
+        eth.rx_queue.borrow_mut().push_back(frame);
+
+        let report = app.step(500, SensorInputs::default()).unwrap();
+        let synced = report.sntp_synced.expect("sntp sync event in StepReport");
+        assert_eq!(synced.year, 2024);
+        assert_eq!(synced.month, 11);
+        assert_eq!(synced.day_of_month, 7);
+        assert_eq!(app.last_synced_rtc(), Some(synced));
     }
 }
