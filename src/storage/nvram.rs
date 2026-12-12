@@ -7,7 +7,7 @@
 //! it automatically falls back to safe default parameters.
 
 use crate::eeprom::{CHIP_SIZE, PAGE_SIZE};
-use crate::hal::{HalError, HalResult, SpiDevice};
+use crate::hal::{HalError, HalResult, SpiDevice, DEFAULT_LOCAL_MAC_ADDRESS};
 use crate::rtc::TimeStruct;
 use alloc::string::String;
 
@@ -112,7 +112,7 @@ impl NvramConfig {
             ip: [192, 168, 2, 101],
             subnet: [255, 255, 255, 0],
             gateway: [192, 168, 2, 1],
-            mac: [0x00, 0x11, 0x22, 0x33, 0x44, 0x55],
+            mac: DEFAULT_LOCAL_MAC_ADDRESS,
             local_port: 22223,
             remote_port: 22223,
             command_port: 22223,
@@ -743,6 +743,7 @@ mod tests {
         let cfg = mgr.load_config();
         assert_eq!(cfg, NvramConfig::default_board());
         assert_eq!(cfg.boot_count, 0);
+        assert_eq!(cfg.mac[0] & 0x03, 0x02);
     }
 
     #[test]

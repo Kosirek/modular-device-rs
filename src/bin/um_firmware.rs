@@ -42,11 +42,13 @@ use um_rust::keys::Keypad;
 #[allow(unused_imports)]
 #[cfg(any(feature = "firmware", test))]
 use um_rust::leds::{Led, LedManager};
+#[cfg(all(feature = "firmware", target_arch = "arm", not(test)))]
+use um_rust::lpc17xx::read_device_uid;
 #[allow(unused_imports)]
 #[cfg(any(feature = "firmware", test))]
 use um_rust::lpc17xx::{
-    GpioBlock, Lpc17xxPeripherals, Lpc17xxPin, Lpc17xxRtc, Lpc17xxSpiDevice, GPIO0_BASE,
-    GPIO1_BASE, GPIO2_BASE,
+    local_mac_from_uid, should_provision_device_mac, GpioBlock, Lpc17xxPeripherals, Lpc17xxPin,
+    Lpc17xxRtc, Lpc17xxSpiDevice, GPIO0_BASE, GPIO1_BASE, GPIO2_BASE,
 };
 #[allow(unused_imports)]
 #[cfg(any(feature = "firmware", test))]
@@ -158,10 +160,19 @@ fn main() -> ! {
     let eeprom_cs = unsafe { Lpc17xxPin::from_raw(GPIO0_BASE as *mut GpioBlock, 6) };
     let eeprom = Eeprom::new(Lpc17xxSpiDevice::new(periph.ssp, eeprom_cs));
     let mut nvram = NvramManager::new(eeprom);
-    let config = nvram.load_config();
+    let mut config = nvram.load_config();
+    if should_provision_device_mac(config.mac) {
+        let uid = cortex_m::interrupt::free(|_| unsafe { read_device_uid() })
+            .unwrap_or_else(|_| panic!("LPC1768 IAP Read UID failed"));
+        config.mac = local_mac_from_uid(uid);
+        if nvram.save_config(&config).is_err() {
+            panic!("failed to persist the UID-derived MAC address");
+        }
+    }
     let _ = nvram.increment_boot_count();
 
-    let eth_config = EthernetConfig::default();
+    let mut eth_config = EthernetConfig::default();
+    eth_config.mac_address = config.mac;
     let net = NetworkStack::new(periph.emac, eth_config);
     let logger = DataLogger::new(sd_sink);
     let mut app = App::new(net, logger, AppConfig::default());

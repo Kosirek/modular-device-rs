@@ -14,6 +14,7 @@ peripheral map; it is not a portable register-access layer for other MCUs.
 | [`buses.rs`](buses.rs) | UART, SSP/SPI, chip-select, and I2C adapters. |
 | [`adc.rs`](adc.rs) | 12-bit ADC adapter. |
 | [`emac.rs`](emac.rs) | Ethernet MAC, DMA descriptor rings, and MII management. |
+| [`identity.rs`](identity.rs) | Reads the silicon UID through IAP and derives a stable locally administered MAC address. |
 
 [`mod.rs`](mod.rs) re-exports the adapters and provides
 `Lpc17xxPeripherals` as a unified peripheral container. Its
@@ -41,3 +42,10 @@ unsafe initialization in the bare-metal composition root, configure the
 required clocks/pin multiplexing before use, and pass the resulting adapter
 interfaces to the rest of the system. Host tests should use mocks rather than
 these MMIO adapters.
+
+The firmware uses the LPC1768 IAP Read UID command to derive a stable,
+random-looking LAA on first provisioning, then stores it in NVRAM for later
+boots. The derivation is deterministic and non-cryptographic; the address bits
+are set for locally administered unicast operation. Replace the platform
+identity source if porting this firmware to a chip with a different UID
+mechanism.

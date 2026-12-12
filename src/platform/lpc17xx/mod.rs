@@ -15,6 +15,8 @@ pub mod buses;
 pub mod emac;
 /// GPIO, power-port, and LED adapters.
 pub mod gpio;
+/// LPC1768 silicon identity and local MAC address generation.
+pub mod identity;
 /// LPC1768 memory-mapped register layouts and base addresses.
 pub mod regs;
 /// RTC and timer/Watchdog adapters.
@@ -24,6 +26,7 @@ pub use adc::*;
 pub use buses::*;
 pub use emac::*;
 pub use gpio::*;
+pub use identity::*;
 pub use regs::*;
 pub use timing::*;
 

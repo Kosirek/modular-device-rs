@@ -23,7 +23,7 @@ use um_rust::temperature::{iir, raw_to_value};
 use um_rust::timer::SystemTimer;
 use um_rust::udp::{build_udp_frame, Endpoint};
 
-const LOCAL_MAC: [u8; 6] = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55];
+const LOCAL_MAC: [u8; 6] = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
 
 struct DemoEthernet;
 impl EthernetDevice for DemoEthernet {

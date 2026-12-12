@@ -1,5 +1,11 @@
 //! Bus and subsystem hardware configuration structures.
 
+/// Placeholder locally administered unicast MAC used by non-hardware defaults.
+///
+/// Firmware should replace this value with a stable address derived from the
+/// target device's unique identifier before initializing its Ethernet MAC.
+pub const DEFAULT_LOCAL_MAC_ADDRESS: [u8; 6] = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
+
 // ---------------------------------------------------------------------------
 // Bus Configuration Types
 // ---------------------------------------------------------------------------
@@ -449,7 +455,7 @@ pub struct EthernetConfig {
 impl Default for EthernetConfig {
     fn default() -> Self {
         Self {
-            mac_address: [0x00, 0x11, 0x22, 0x33, 0x44, 0x55],
+            mac_address: DEFAULT_LOCAL_MAC_ADDRESS,
             ip_address: [192, 168, 2, 101],
             subnet_mask: [255, 255, 255, 0],
             gateway: [192, 168, 2, 1],
@@ -543,6 +549,7 @@ mod tests {
         assert_eq!(hw.keypad.switch_count, 5);
         assert_eq!(hw.storage.log_filename, "DEBUG.LOG");
         assert_eq!(hw.ethernet.speed_mbps, 100);
+        assert_eq!(hw.ethernet.mac_address[0] & 0x03, 0x02);
     }
 
     #[test]
