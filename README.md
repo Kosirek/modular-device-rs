@@ -26,37 +26,37 @@ tested off-target. This port applies a few principles:
 
 ## Feature mapping
 
-| C source            | Rust module            | What is tested                                   |
+| C source | Rust module | What is tested |
 | ------------------- | ---------------------- | ------------------------------------------------ |
-| `emac.c` helpers    | `net`                  | byte swap, IP checksum, MAC/IP compare           |
-| `GPS.c`             | `gps` / `nmea`         | NMEA GPGGA/GPZDA/GPRMC/GPVTG/GPGLL + framer      |
-| `rtc.c`             | `rtc`                  | CTIME decode, FatFs time, ISO formatting         |
-| `timer0.c`          | `timer`                | delay tick rounding                              |
-| `udp.c`             | `udp`                  | frame build/parse, checksum, filtering           |
-| `arp.c`             | `arp`                  | request/reply state machine, 8-entry LRU ARP cache |
-| `dhcp.c`            | `dhcp`                 | DISCOVER→OFFER→REQUEST→ACK, T1/T2 lease renewal, option TLV parsing |
-| `mainPrg.c ENET_IRQ`| `net_stack`            | packet dispatching (ARP auto-reply/routing, DHCP client, ICMP ping, SNTP sync, UDP routing) |
-| `mainPrg.c logging` | `telemetry`            | sensor formatting (`DATA.LOG`), pressure record, batched SD logging, auto-rotation, sync |
-| `mainPrg.c main()`  | `app`                  | super-loop scheduling, SW1..SW5 keys, NVRAM fallback, SNTP sync, safety alerts, telemetry dispatch |
-| `25lc1024.c`        | `eeprom`               | SPI command/address sequencing (`embedded-hal` SpiDevice) |
-| `akcelerometr.c`    | `accelerometer`        | signed-axis conversion (`embedded-hal` SpiDevice)|
-| `kompas.c`          | `compass`              | heading/pitch/roll decode (`embedded-hal` I2c)   |
-| `termometr.c`       | `temperature`          | 12-bit scale + IIR filter (mocked ADC)           |
-| `higro.c`           | `pressure`             | MS5534 calibration polynomial + step sequencer + I2C EEPROM/ADC driver |
-| `dev_conf.h` rails  | `power`                | Peripheral power domain rails (GPIO2 pins 0..7) matching `mainPrg.c` |
-| `dev_conf.h` + LEDs | `leds`                 | 4 status LEDs & `led_sig` burst patterns (`embedded-hal` delay) |
-| `mainPrg.c get_key` | `keys`                 | switch bitmask combining (`embedded-hal` InputPin) |
-| `wtd.c`             | `watchdog`             | WDTC reload maths + feed sequence                |
-| `logs.c`            | `logs`                 | timestamped line formatting (in-memory sink)     |
-| `mmcbb.c` + `ff.c`  | `storage`              | SD+FAT via `embedded-sdmmc`; append/read `DEBUG.LOG`, RTC timestamping (`RtcTimeSource`), log rotation |
-| `mainPrg.c UDP rx`  | `commands`             | Remote control UDP command parser (PING, STATUS, LOG, ETH, SYNC, POWER, CONFIG, SET INTERVAL/IP/NTP, TIME SYNC, OFFLINE, REBOOT, HELP) |
-| `DP83848 PHY`       | `phy`                  | National DP83848 RMII Ethernet PHY transceiver over MII management bus |
-| `NVRAM / EEPROM`    | `nvram`                | Persistent board configuration, boot counter, crash dumps, and offline telemetry ring buffer |
-| `ICMP (Ping)`       | `icmp`                 | RFC 792 ICMP Echo Request parsing and Echo Reply construction |
-| `SNTP (NTP Sync)`   | `sntp`                 | RFC 4330 SNTPv4 client over UDP (port 123) for automatic RTC synchronization |
-| `1-Wire / DS18B20`  | `onewire` / `ds18b20`  | Dallas 1-Wire bit-banged bus with CRC8 & DS18B20 digital thermometer |
-| `Alert Engine`      | `alerts`               | System safety threshold monitor (battery undervoltage, over-temperature, shock impact, sensor faults) |
-| `LPC17xx registers` | `lpc17xx`              | PAC MMIO register adapters (`Lpc17xxPin`, `PowerPort`, `LedDriver`, `WatchdogFeed`, `RtcRegisters` read/write, `MonotonicClock`/`DelayNs`, DMA `Emac`, `Uart`, `Adc`, `Ssp`/`SpiDevice`, `I2c`) |
+| `emac.c` helpers | `net` | byte swap, IP checksum, MAC/IP compare |
+| `GPS.c` | `gps` / `nmea` | NMEA GPGGA/GPZDA/GPRMC/GPVTG/GPGLL + framer |
+| `rtc.c` | `rtc` | CTIME decode, FatFs time, ISO formatting |
+| `timer0.c` | `timer` | delay tick rounding |
+| `udp.c` | `udp` | frame build/parse, checksum, filtering |
+| `arp.c` | `arp` | request/reply state machine, 8-entry LRU ARP cache |
+| `dhcp.c` | `dhcp` | DISCOVER→OFFER→REQUEST→ACK, T1/T2 lease renewal, option TLV parsing |
+| `mainPrg.c ENET_IRQ` | `net_stack` | packet dispatching (ARP auto-reply/routing, DHCP client, ICMP ping, SNTP sync, UDP routing) |
+| `mainPrg.c logging` | `telemetry` | sensor formatting (`DATA.LOG`), pressure record, batched SD logging, auto-rotation, sync |
+| `mainPrg.c main()` | `app` | super-loop scheduling, SW1..SW5 keys, NVRAM fallback, SNTP sync, safety alerts, telemetry dispatch |
+| `25lc1024.c` | `eeprom` | SPI command/address sequencing (`embedded-hal` SpiDevice) |
+| `akcelerometr.c` | `accelerometer` | signed-axis conversion (`embedded-hal` SpiDevice) |
+| `kompas.c` | `compass` | heading/pitch/roll decode (`embedded-hal` I2c) |
+| `termometr.c` | `temperature` | 12-bit scale + IIR filter (mocked ADC) |
+| `higro.c` | `pressure` | MS5534 calibration polynomial + step sequencer + I2C EEPROM/ADC driver |
+| `dev_conf.h` rails | `power` | Peripheral power domain rails (GPIO2 pins 0..7) matching `mainPrg.c` |
+| `dev_conf.h` + LEDs | `leds` | 4 status LEDs & `led_sig` burst patterns (`embedded-hal` delay) |
+| `mainPrg.c get_key` | `keys` | switch bitmask combining (`embedded-hal` InputPin) |
+| `wtd.c` | `watchdog` | WDTC reload maths + feed sequence |
+| `logs.c` | `logs` | timestamped line formatting (in-memory sink) |
+| `mmcbb.c` + `ff.c` | `storage` | SD+FAT via `embedded-sdmmc`; append/read `DEBUG.LOG`, RTC timestamping (`RtcTimeSource`), log rotation |
+| `mainPrg.c UDP rx` | `commands` | Remote control UDP command parser (PING, STATUS, LOG, ETH, SYNC, POWER, CONFIG, SET INTERVAL/IP/NTP, TIME SYNC, OFFLINE, REBOOT, HELP) |
+| `DP83848 PHY` | `phy` | National DP83848 RMII Ethernet PHY transceiver over MII management bus |
+| `NVRAM / EEPROM` | `nvram` | Persistent board configuration, boot counter, crash dumps, and offline telemetry ring buffer |
+| `ICMP (Ping)` | `icmp` | RFC 792 ICMP Echo Request parsing and Echo Reply construction |
+| `SNTP (NTP Sync)` | `sntp` | RFC 4330 SNTPv4 client over UDP (port 123) for automatic RTC synchronization |
+| `1-Wire / DS18B20` | `onewire` / `ds18b20` | Dallas 1-Wire bit-banged bus with CRC8 & DS18B20 digital thermometer |
+| `Alert Engine` | `alerts` | System safety threshold monitor (battery undervoltage, over-temperature, shock impact, sensor faults) |
+| `LPC17xx registers` | `lpc17xx` | PAC MMIO register adapters (`Lpc17xxPin`, `PowerPort`, `LedDriver`, `WatchdogFeed`, `RtcRegisters` read/write, `MonotonicClock`/`DelayNs`, DMA `Emac`, `Uart`, `Adc`, `Ssp`/`SpiDevice`, `I2c`) |
 
 ## Try it
 
@@ -111,8 +111,8 @@ appending each line to `DEBUG.LOG` (open in append mode → write → close),
 `logs::Logger` can write straight to the card.
 
 On hardware you build the manager from
-`embedded_sdmmc::SdCard::new(spi_device, delay)` (an `embedded-hal` `SpiDevice`
-+ `DelayNs`) wrapped in a `VolumeManager`. As with the original, the card must
+`embedded_sdmmc::SdCard::new(spi_device, delay)` (an `embedded-hal` `SpiDevice` +
+`DelayNs`) wrapped in a `VolumeManager`. As with the original, the card must
 already be FAT-formatted with a partition table — `embedded-sdmmc` mounts, it
 does not format. Tests round-trip against an in-RAM `BlockDevice` whose image is
 pre-formatted (MBR + FAT16) with the `fatfs` crate, then write log lines and
