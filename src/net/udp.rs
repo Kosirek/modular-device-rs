@@ -177,7 +177,20 @@ pub fn parse_frame(frame: &[u8]) -> Option<UdpView<'_>> {
     // IP header check: IPv4 and IHL >= 20
     let ver = frame[14] >> 4;
     let ihl = (frame[14] & 0x0F) as usize * 4;
-    if ver != 4 || ihl < IP_HDR_LEN {
+    if ver != 4 || ihl < IP_HDR_LEN || frame.len() < 14 + ihl {
+        return None;
+    }
+    // Validate the IPv4 header and reject truncated, reserved, or fragmented packets.
+    let ip_header = &frame[14..14 + ihl];
+    if chksum16(ip_header) != 0 {
+        return None;
+    }
+    let ip_total = u16::from_be_bytes([frame[16], frame[17]]) as usize;
+    if ip_total < ihl + UDP_HDR_LEN || ip_total > frame.len() - 14 {
+        return None;
+    }
+    let flags_and_fragment = u16::from_be_bytes([frame[20], frame[21]]);
+    if (flags_and_fragment & 0x8000) != 0 || (flags_and_fragment & 0x3FFF) != 0 {
         return None;
     }
     // Protocol must be UDP (0x11 = 17)
@@ -187,6 +200,9 @@ pub fn parse_frame(frame: &[u8]) -> Option<UdpView<'_>> {
 
     let udp = 14 + ihl;
     if frame.len() < udp + UDP_HDR_LEN {
+        return None;
+    }
+    if udp + UDP_HDR_LEN > 14 + ip_total {
         return None;
     }
 
@@ -202,7 +218,8 @@ pub fn parse_frame(frame: &[u8]) -> Option<UdpView<'_>> {
     let data_len = udp_len - UDP_HDR_LEN;
     let payload_start = udp + UDP_HDR_LEN;
 
-    if frame.len() < payload_start + data_len {
+    let ip_payload_end = 14 + ip_total;
+    if udp_len > ip_total - ihl || payload_start + data_len > ip_payload_end {
         return None;
     }
     // Clip payload strictly to data_len (ignoring Ethernet padding to 60+ bytes)
@@ -306,6 +323,31 @@ mod tests {
         let frame = build_udp_frame(b"data", 1234, 4321, &ep()).unwrap();
         // Recomputing over the IP header (incl. checksum) must fold to zero.
         assert_eq!(chksum16(&frame[14..14 + IP_HDR_LEN]), 0x0000);
+    }
+
+    #[test]
+    fn rejects_bad_ip_checksum_and_fragmented_packets() {
+        let mut bad_checksum = build_udp_frame(b"data", 1234, 4321, &ep()).unwrap();
+        bad_checksum[24] ^= 0x01;
+        assert!(parse_frame(&bad_checksum).is_none());
+
+        let mut fragmented = build_udp_frame(b"data", 1234, 4321, &ep()).unwrap();
+        fragmented[20..22].copy_from_slice(&0x2000u16.to_be_bytes());
+        let ihl = (fragmented[14] & 0x0F) as usize * 4;
+        let checksum = chksum16(&fragmented[14..14 + ihl]);
+        fragmented[24..26].copy_from_slice(&checksum.to_be_bytes());
+        assert!(parse_frame(&fragmented).is_none());
+    }
+
+    #[test]
+    fn rejects_truncated_ipv4_and_udp_lengths() {
+        let mut truncated_ip = build_udp_frame(b"data", 1234, 4321, &ep()).unwrap();
+        truncated_ip[16..18].copy_from_slice(&100u16.to_be_bytes());
+        assert!(parse_frame(&truncated_ip).is_none());
+
+        let mut bad_udp_length = build_udp_frame(b"data", 1234, 4321, &ep()).unwrap();
+        bad_udp_length[38..40].copy_from_slice(&700u16.to_be_bytes());
+        assert!(parse_frame(&bad_udp_length).is_none());
     }
 
     #[rstest]

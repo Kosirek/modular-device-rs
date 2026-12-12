@@ -12,6 +12,7 @@ use crate::net::{is_same_ip, is_same_mac, IPV4_ADDRESS_LENGTH, MAC_ADDRESS_LENGT
 use crate::udp::{
     build_udp_frame, build_udp_raw_frame, parse_frame, Endpoint, PACKET_BUF_SIZE, UDP_FRAME_TYPE,
 };
+use heapless::Deque;
 
 #[cfg(not(test))]
 use alloc::vec::Vec;
@@ -59,7 +60,7 @@ pub struct NetworkStack<D: EthernetDevice> {
     dhcp: DhcpClient,
     remote_ip: [u8; IPV4_ADDRESS_LENGTH],
     remote_mac: [u8; MAC_ADDRESS_LENGTH],
-    incoming_udp: Vec<ReceivedUdpPacket>,
+    incoming_udp: Deque<ReceivedUdpPacket, 16>,
     sntp_server: Option<[u8; IPV4_ADDRESS_LENGTH]>,
     pending_sntp_time: Option<crate::rtc::TimeStruct>,
     last_sntp_time: Option<crate::rtc::TimeStruct>,
@@ -88,7 +89,7 @@ impl<D: EthernetDevice> NetworkStack<D> {
             dhcp: DhcpClient::new(local_mac),
             remote_ip,
             remote_mac,
-            incoming_udp: Vec::new(),
+            incoming_udp: Deque::new(),
             sntp_server: None,
             pending_sntp_time: None,
             last_sntp_time: None,
@@ -375,13 +376,14 @@ impl<D: EthernetDevice> NetworkStack<D> {
                                     continue;
                                 }
                             }
-                            self.incoming_udp.push(ReceivedUdpPacket {
+                            let packet = ReceivedUdpPacket {
                                 src_ip,
                                 src_mac,
                                 src_port: view.src_port,
                                 dest_port: view.dest_port,
                                 payload: view.payload.to_vec(),
-                            });
+                            };
+                            let _ = self.incoming_udp.push_back(packet);
                         }
                     }
                 }
@@ -412,11 +414,7 @@ impl<D: EthernetDevice> NetworkStack<D> {
 
     /// Retrieve the next received UDP packet, if any.
     pub fn pop_received_udp(&mut self) -> Option<ReceivedUdpPacket> {
-        if self.incoming_udp.is_empty() {
-            None
-        } else {
-            Some(self.incoming_udp.remove(0))
-        }
+        self.incoming_udp.pop_front()
     }
 
     /// Initiate ARP resolution for `target_ip`.
@@ -616,6 +614,29 @@ mod tests {
         assert_eq!(received.payload, b"PING\r\n");
         assert_eq!(received.payload_trimmed(), b"PING");
         assert_eq!(received.as_str().unwrap(), "PING");
+    }
+
+    #[test]
+    fn incoming_udp_queue_is_bounded() {
+        let fake = FakeEthernetDevice::default();
+        let mut stack = NetworkStack::new(fake.clone(), test_config());
+        let ep = Endpoint {
+            local_mac: [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF],
+            remote_mac: stack.config().mac_address,
+            local_ip: [192, 168, 2, 50],
+            remote_ip: stack.current_ip(),
+        };
+
+        for _ in 0..17 {
+            fake.push_rx(build_udp_frame(b"PING", 5000, 6000, &ep).unwrap());
+        }
+        stack.poll(200).unwrap();
+
+        let mut queued = 0;
+        while stack.pop_received_udp().is_some() {
+            queued += 1;
+        }
+        assert_eq!(queued, 16);
     }
 
     #[test]

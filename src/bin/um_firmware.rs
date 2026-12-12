@@ -3,45 +3,86 @@
 //! This is the real `no_std` binary that gets flashed to hardware.
 //! Build with:  cargo make release  (or cargo make debug)
 
-#![no_std]
-#![no_main]
+#![cfg_attr(all(feature = "firmware", target_arch = "arm", not(test)), no_std)]
+#![cfg_attr(all(feature = "firmware", target_arch = "arm", not(test)), no_main)]
 
+#[cfg(all(feature = "firmware", target_arch = "arm", not(test)))]
 extern crate alloc;
 
+#[allow(unused_imports)]
+#[cfg(any(feature = "firmware", test))]
 use cortex_m_rt::entry;
+#[allow(unused_imports)]
+#[cfg(any(feature = "firmware", test))]
 use embedded_alloc::LlffHeap as Heap;
+#[allow(unused_imports)]
+#[cfg(any(feature = "firmware", test))]
 use embedded_sdmmc::{SdCard, VolumeManager};
-
+#[allow(unused_imports)]
+#[cfg(any(feature = "firmware", test))]
 use um_rust::accelerometer::Accelerometer;
+#[allow(unused_imports)]
+#[cfg(any(feature = "firmware", test))]
 use um_rust::app::{App, AppConfig, SensorInputs};
+#[allow(unused_imports)]
+#[cfg(any(feature = "firmware", test))]
 use um_rust::compass::Compass;
+#[allow(unused_imports)]
+#[cfg(any(feature = "firmware", test))]
 use um_rust::eeprom::Eeprom;
+#[allow(unused_imports)]
+#[cfg(any(feature = "firmware", test))]
 use um_rust::gps::GpsReceiver;
+#[allow(unused_imports)]
+#[cfg(any(feature = "firmware", test))]
 use um_rust::hal::{EthernetConfig, MonotonicClock, StorageConfig};
+#[allow(unused_imports)]
+#[cfg(any(feature = "firmware", test))]
 use um_rust::keys::Keypad;
+#[allow(unused_imports)]
+#[cfg(any(feature = "firmware", test))]
 use um_rust::leds::{Led, LedManager};
+#[allow(unused_imports)]
+#[cfg(any(feature = "firmware", test))]
 use um_rust::lpc17xx::{
     GpioBlock, Lpc17xxPeripherals, Lpc17xxPin, Lpc17xxRtc, Lpc17xxSpiDevice, GPIO0_BASE,
     GPIO1_BASE, GPIO2_BASE,
 };
+#[allow(unused_imports)]
+#[cfg(any(feature = "firmware", test))]
 use um_rust::net_stack::NetworkStack;
+#[allow(unused_imports)]
+#[cfg(any(feature = "firmware", test))]
 use um_rust::nvram::NvramManager;
+#[allow(unused_imports)]
+#[cfg(any(feature = "firmware", test))]
 use um_rust::phy::{Dp83848, DP83848_DEFAULT_ADDR};
+#[allow(unused_imports)]
+#[cfg(any(feature = "firmware", test))]
 use um_rust::power::PowerManager;
+#[allow(unused_imports)]
+#[cfg(any(feature = "firmware", test))]
 use um_rust::storage::{LogRotationPolicy, RtcTimeSource, SdLogSink};
+#[allow(unused_imports)]
+#[cfg(any(feature = "firmware", test))]
 use um_rust::telemetry::DataLogger;
+#[allow(unused_imports)]
+#[cfg(any(feature = "firmware", test))]
 use um_rust::temperature::TemperatureSensor;
 
+#[cfg(all(feature = "firmware", target_arch = "arm", not(test)))]
 #[global_allocator]
 static HEAP: Heap = Heap::empty();
 
 /// Size of the heap in bytes. Adjust based on available RAM.
+#[cfg(all(feature = "firmware", target_arch = "arm", not(test)))]
 const HEAP_SIZE: usize = 8192;
 
 /// Advanced panic handler for LPC1768 bare-metal runtime.
 ///
 /// Illuminates fatal fault indicator LEDs (LED3 and LED4), disables interrupts,
 /// and halts the core in a low-power WFI loop.
+#[cfg(all(feature = "firmware", target_arch = "arm", not(test)))]
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     // 1. Immediately drive LEDs: LED3 and LED4 high to signal fatal fault / HardFault
@@ -62,6 +103,10 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
     }
 }
 
+#[cfg(any(test, not(target_arch = "arm")))]
+fn main() {}
+
+#[cfg(all(feature = "firmware", target_arch = "arm", not(test)))]
 #[entry]
 fn main() -> ! {
     // Initialise the heap allocator with a static buffer.

@@ -16,7 +16,15 @@ jobs:
 
     steps:
     - uses: actions/checkout@v4
-    - name: Build
-      run: cargo build --verbose
+    - name: Install Rust targets
+      run: rustup target add thumbv7m-none-eabi
+    - name: Check formatting
+      run: cargo fmt --all -- --check
+    - name: Lint library
+      run: cargo clippy --lib -- -D warnings
     - name: Run tests
       run: cargo test --verbose
+    - name: Build Cortex-M library
+      run: cargo build --release --target thumbv7m-none-eabi --lib --no-default-features
+    - name: Build Cortex-M firmware
+      run: cargo build --target thumbv7m-none-eabi --bin um_firmware --no-default-features --features firmware
