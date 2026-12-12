@@ -10,14 +10,12 @@ use crate::dhcp::{DhcpAction, DhcpClient, DhcpState, DHCP_CLIENT_PORT};
 use crate::hal::{EthernetConfig, EthernetDevice, HalError, HalResult};
 use crate::net::{is_same_ip, is_same_mac, IPV4_ADDRESS_LENGTH, MAC_ADDRESS_LENGTH};
 use crate::udp::{
-    build_udp_frame, build_udp_raw_frame, parse_frame, Endpoint, PACKET_BUF_SIZE, UDP_FRAME_TYPE,
+    build_udp_frame, build_udp_raw_frame, parse_frame, Endpoint, PACKET_BUF_SIZE, PACKET_DATA_SIZE,
+    UDP_FRAME_TYPE,
 };
 use heapless::Deque;
 
-#[cfg(not(test))]
-use alloc::vec::Vec;
-
-/// A received UDP datagram.
+/// A received UDP datagram with payload storage bounded to one Ethernet receive buffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceivedUdpPacket {
     /// IPv4 address of the sender.
@@ -29,7 +27,9 @@ pub struct ReceivedUdpPacket {
     /// Destination UDP port.
     pub dest_port: u16,
     /// Datagram payload (clipped to UDP length, excluding Ethernet padding).
-    pub payload: Vec<u8>,
+    ///
+    /// The fixed-capacity vector prevents received packets from allocating heap memory.
+    pub payload: heapless::Vec<u8, PACKET_DATA_SIZE>,
 }
 
 impl ReceivedUdpPacket {
@@ -49,6 +49,9 @@ impl ReceivedUdpPacket {
 }
 
 /// Cohesive network stack wrapping an [`EthernetDevice`].
+///
+/// Received UDP packets use a fixed queue of 16 entries; additional packets
+/// arriving while it is full are dropped.
 pub struct NetworkStack<D: EthernetDevice> {
     device: D,
     config: EthernetConfig,
@@ -60,6 +63,7 @@ pub struct NetworkStack<D: EthernetDevice> {
     dhcp: DhcpClient,
     remote_ip: [u8; IPV4_ADDRESS_LENGTH],
     remote_mac: [u8; MAC_ADDRESS_LENGTH],
+    // Drop newly received packets when this bounded queue is full.
     incoming_udp: Deque<ReceivedUdpPacket, 16>,
     sntp_server: Option<[u8; IPV4_ADDRESS_LENGTH]>,
     pending_sntp_time: Option<crate::rtc::TimeStruct>,
@@ -376,12 +380,15 @@ impl<D: EthernetDevice> NetworkStack<D> {
                                     continue;
                                 }
                             }
+                            let Ok(payload) = heapless::Vec::from_slice(view.payload) else {
+                                continue;
+                            };
                             let packet = ReceivedUdpPacket {
                                 src_ip,
                                 src_mac,
                                 src_port: view.src_port,
                                 dest_port: view.dest_port,
-                                payload: view.payload.to_vec(),
+                                payload,
                             };
                             let _ = self.incoming_udp.push_back(packet);
                         }
@@ -637,6 +644,28 @@ mod tests {
             queued += 1;
         }
         assert_eq!(queued, 16);
+    }
+
+    #[test]
+    fn maximum_udp_payload_fits_fixed_packet_storage() {
+        let fake = FakeEthernetDevice::default();
+        let mut stack = NetworkStack::new(fake.clone(), test_config());
+        let ep = Endpoint {
+            local_mac: [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF],
+            remote_mac: stack.config().mac_address,
+            local_ip: [192, 168, 2, 50],
+            remote_ip: stack.current_ip(),
+        };
+        let payload = [0x5A; PACKET_DATA_SIZE];
+        fake.push_rx(build_udp_raw_frame(&payload, 5000, 6000, &ep).unwrap());
+
+        stack.poll(200).unwrap();
+
+        let received = stack
+            .pop_received_udp()
+            .expect("expected max-size datagram");
+        assert_eq!(received.payload.len(), PACKET_DATA_SIZE);
+        assert_eq!(received.payload.as_slice(), payload);
     }
 
     #[test]

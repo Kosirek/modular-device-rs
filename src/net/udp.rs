@@ -27,6 +27,14 @@ pub const PACKET_DATA_SIZE: usize = PACKET_BUF_SIZE - HDR_LEN;
 const CR: u8 = 13;
 const LF: u8 = 10;
 
+fn checksum_valid_with_pseudo_header(pseudo_header: &[u8], datagram: &[u8]) -> bool {
+    let mut sum = u32::from(!chksum16(pseudo_header)) + u32::from(!chksum16(datagram));
+    while (sum >> 16) != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    sum == 0xFFFF
+}
+
 /// Addressing needed to emit a frame (the C globals `local_mac`, `remote_mac`,
 /// `LocalIP`, `RemoteIP`).
 #[derive(Debug, Clone, Copy)]
@@ -219,10 +227,21 @@ pub fn parse_frame(frame: &[u8]) -> Option<UdpView<'_>> {
     let payload_start = udp + UDP_HDR_LEN;
 
     let ip_payload_end = 14 + ip_total;
-    if udp_len > ip_total - ihl || payload_start + data_len > ip_payload_end {
+    if udp_len != ip_total - ihl || payload_start + data_len > ip_payload_end {
         return None;
     }
     // Clip payload strictly to data_len (ignoring Ethernet padding to 60+ bytes)
+    let udp_datagram = &frame[udp..udp + udp_len];
+    let udp_checksum = u16::from_be_bytes([frame[udp + 6], frame[udp + 7]]);
+    if udp_checksum != 0 {
+        let mut pseudo_header = [0u8; 12];
+        pseudo_header[..8].copy_from_slice(&frame[26..34]);
+        pseudo_header[9] = 0x11;
+        pseudo_header[10..12].copy_from_slice(&(udp_len as u16).to_be_bytes());
+        if !checksum_valid_with_pseudo_header(&pseudo_header, udp_datagram) {
+            return None;
+        }
+    }
     let payload = &frame[payload_start..payload_start + data_len];
     Some(UdpView {
         dest_mac,
@@ -323,6 +342,32 @@ mod tests {
         let frame = build_udp_frame(b"data", 1234, 4321, &ep()).unwrap();
         // Recomputing over the IP header (incl. checksum) must fold to zero.
         assert_eq!(chksum16(&frame[14..14 + IP_HDR_LEN]), 0x0000);
+    }
+
+    #[test]
+    fn validates_udp_checksum_and_accepts_disabled_checksum() {
+        let mut frame = build_udp_frame(b"odd", 1234, 4321, &ep()).unwrap();
+        let udp_start = ETHER_HDR_LEN + IP_HDR_LEN;
+        assert_eq!(
+            u16::from_be_bytes([frame[udp_start + 6], frame[udp_start + 7]]),
+            0
+        );
+        assert!(parse_frame(&frame).is_some());
+
+        let udp_len = u16::from_be_bytes([frame[udp_start + 4], frame[udp_start + 5]]) as usize;
+        let mut checksum_data = std::vec![0u8; 12 + udp_len];
+        checksum_data[..8].copy_from_slice(&frame[26..34]);
+        checksum_data[9] = 0x11;
+        checksum_data[10..12].copy_from_slice(&(udp_len as u16).to_be_bytes());
+        checksum_data[12..].copy_from_slice(&frame[udp_start..udp_start + udp_len]);
+        let checksum = chksum16(&checksum_data);
+        let checksum = if checksum == 0 { u16::MAX } else { checksum };
+        frame[udp_start + 6..udp_start + 8].copy_from_slice(&checksum.to_be_bytes());
+        assert!(parse_frame(&frame).is_some());
+
+        let last = frame.len() - 1;
+        frame[last] ^= 0x01;
+        assert!(parse_frame(&frame).is_none());
     }
 
     #[test]

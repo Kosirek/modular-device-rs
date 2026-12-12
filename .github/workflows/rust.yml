@@ -20,8 +20,8 @@ jobs:
       run: rustup target add thumbv7m-none-eabi
     - name: Check formatting
       run: cargo fmt --all -- --check
-    - name: Lint library
-      run: cargo clippy --lib -- -D warnings
+    - name: Lint all targets and features
+      run: cargo clippy --all-targets --all-features -- -D warnings
     - name: Run tests
       run: cargo test --verbose
     - name: Build Cortex-M library
