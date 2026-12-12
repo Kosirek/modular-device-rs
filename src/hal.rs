@@ -43,6 +43,17 @@ impl embedded_hal::spi::Error for HalError {
     }
 }
 
+impl embedded_hal::i2c::Error for HalError {
+    fn kind(&self) -> embedded_hal::i2c::ErrorKind {
+        match self {
+            HalError::Nack => embedded_hal::i2c::ErrorKind::NoAcknowledge(
+                embedded_hal::i2c::NoAcknowledgeSource::Unknown,
+            ),
+            _ => embedded_hal::i2c::ErrorKind::Other,
+        }
+    }
+}
+
 /// Single-channel ADC read (temperature / supply voltage sensing).
 ///
 /// `embedded-hal` 1.0 has no blocking ADC trait, so this stays local.
@@ -60,6 +71,10 @@ pub trait LogSink {
     fn write_line(&mut self, line: &str) -> HalResult<()>;
     /// Flush buffered data to the backing store.
     fn flush(&mut self) -> HalResult<()>;
+    /// Check log rotation policy and switch target file if needed.
+    fn rotate_if_needed(&mut self, _rtc: Option<crate::rtc::TimeStruct>) -> HalResult<bool> {
+        Ok(false)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -100,6 +115,8 @@ pub trait MonotonicClock {
 pub trait RtcRegisters {
     /// Read `(CTIME0, CTIME1, CTIME2)` as a tuple of raw 32-bit words.
     fn read_ctime(&mut self) -> (u32, u32, u32);
+    /// Write calendar/clock fields to the RTC peripheral registers (e.g. after SNTP sync).
+    fn write_time(&mut self, _time: crate::rtc::TimeStruct) {}
 }
 
 /// Hardware watchdog feeder.

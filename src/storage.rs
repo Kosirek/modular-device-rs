@@ -120,6 +120,8 @@ where
     vm: VolumeManager<D, T>,
     path: String,
     volume_idx: usize,
+    rotation_policy: LogRotationPolicy,
+    size_rotation_index: u32,
 }
 
 impl<D, T> SdLogSink<D, T>
@@ -134,6 +136,8 @@ where
             vm,
             path: String::from(path),
             volume_idx: 0,
+            rotation_policy: LogRotationPolicy::None,
+            size_rotation_index: 1,
         }
     }
 
@@ -143,7 +147,25 @@ where
             vm,
             path: String::from(config.log_filename),
             volume_idx: config.volume_idx,
+            rotation_policy: LogRotationPolicy::None,
+            size_rotation_index: 1,
         }
+    }
+
+    /// Attach a log rotation policy to this sink.
+    pub fn with_rotation_policy(mut self, policy: LogRotationPolicy) -> Self {
+        self.rotation_policy = policy;
+        self
+    }
+
+    /// Update the active log rotation policy.
+    pub fn set_rotation_policy(&mut self, policy: LogRotationPolicy) {
+        self.rotation_policy = policy;
+    }
+
+    /// Query the active log rotation policy.
+    pub fn rotation_policy(&self) -> LogRotationPolicy {
+        self.rotation_policy
     }
 
     /// Open configured volume and its root directory, returning both raw handles.
@@ -273,13 +295,22 @@ where
                 }
             }
             LogRotationPolicy::SizeLimit(limit) => {
-                let size = self.file_size().unwrap_or(0);
-                if size >= limit {
-                    self.path = format_indexed_filename("LOG", (size / limit) + 1);
-                    Ok(true)
-                } else {
-                    Ok(false)
+                if limit == 0 {
+                    return Ok(false);
                 }
+                let mut rotated = false;
+                // Advance monotonically past any file already at/above the limit
+                // (limit probing to 1000 iterations for 8.3 `_001`..`_999`).
+                for _ in 0..1000 {
+                    let size = self.file_size().unwrap_or(0);
+                    if size < limit {
+                        break;
+                    }
+                    self.size_rotation_index = self.size_rotation_index.saturating_add(1);
+                    self.path = format_indexed_filename("LOG", self.size_rotation_index);
+                    rotated = true;
+                }
+                Ok(rotated)
             }
         }
     }
@@ -299,6 +330,21 @@ where
         // Each append closes the file, committing the FAT + directory entry, so
         // there is nothing buffered to flush.
         Ok(())
+    }
+
+    fn rotate_if_needed(&mut self, rtc: Option<crate::rtc::TimeStruct>) -> HalResult<bool> {
+        match self.rotation_policy {
+            LogRotationPolicy::None => Ok(false),
+            LogRotationPolicy::Daily => match rtc {
+                Some(ref date) => self.check_and_rotate(LogRotationPolicy::Daily, date),
+                None => Ok(false),
+            },
+            LogRotationPolicy::SizeLimit(limit) => {
+                let dummy = crate::rtc::TimeStruct::default();
+                let date = rtc.as_ref().unwrap_or(&dummy);
+                self.check_and_rotate(LogRotationPolicy::SizeLimit(limit), date)
+            }
+        }
     }
 }
 
@@ -542,5 +588,20 @@ mod tests {
             .unwrap();
         assert!(rotated_next);
         assert_eq!(sink.current_path(), "20261127.LOG");
+
+        // SizeLimit multi-step rotation
+        let mut sized_sink = make_sink().with_rotation_policy(LogRotationPolicy::SizeLimit(20));
+        sized_sink.write_line("12345678901234567890").unwrap(); // 21 bytes >= 20
+        assert!(sized_sink.rotate_if_needed(None).unwrap());
+        assert_eq!(sized_sink.current_path(), "LOG_002.LOG");
+
+        sized_sink.write_line("12345678901234567890").unwrap(); // 21 bytes >= 20 in LOG_002.LOG
+        assert!(sized_sink.rotate_if_needed(None).unwrap());
+        assert_eq!(sized_sink.current_path(), "LOG_003.LOG");
+
+        // Below threshold -> does not rotate further
+        sized_sink.write_line("short").unwrap();
+        assert!(!sized_sink.rotate_if_needed(None).unwrap());
+        assert_eq!(sized_sink.current_path(), "LOG_003.LOG");
     }
 }

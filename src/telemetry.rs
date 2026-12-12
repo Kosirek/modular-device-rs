@@ -216,6 +216,18 @@ impl<S: LogSink> DataLogger<S> {
         Ok(())
     }
 
+    /// Check the underlying sink's log rotation policy and rotate if warranted.
+    ///
+    /// Flushes any buffered lines before rotating so pending entries remain in
+    /// the prior log file.
+    pub fn rotate_if_needed(&mut self, rtc: Option<&TimeStruct>) -> HalResult<bool> {
+        if !self.enabled || !self.opened {
+            return Ok(false);
+        }
+        self.flush_buffer()?;
+        self.sink.rotate_if_needed(rtc.copied())
+    }
+
     /// Flush any pending buffered lines and sync the backing storage (`f_sync`).
     pub fn sync(&mut self) -> HalResult<()> {
         if self.opened {

@@ -555,9 +555,26 @@ impl<D: NvramDevice> NvramManager<D> {
 
     /// Dump up to `max` valid offline telemetry records from EEPROM.
     pub fn dump_offline_telemetry(&mut self, max: usize) -> alloc::vec::Vec<OfflineRecord> {
+        self.dump_offline_telemetry_range(0, max)
+    }
+
+    /// Dump up to `max` valid offline telemetry records skipping `offset` valid records.
+    pub fn dump_offline_telemetry_range(
+        &mut self,
+        offset: usize,
+        max: usize,
+    ) -> alloc::vec::Vec<OfflineRecord> {
         let mut records = alloc::vec::Vec::new();
+        let mut skipped = 0usize;
+        if max == 0 {
+            return records;
+        }
         for slot in 0..OFFLINE_PAGE_COUNT {
             if let Ok(rec) = self.read_offline_telemetry(slot) {
+                if skipped < offset {
+                    skipped += 1;
+                    continue;
+                }
                 records.push(rec);
                 if records.len() >= max {
                     break;
@@ -565,6 +582,61 @@ impl<D: NvramDevice> NvramManager<D> {
             }
         }
         records
+    }
+}
+
+/// Object-safe NVRAM manager backend used by [`crate::app::App`] to persist
+/// configuration and manage the offline emergency telemetry buffer.
+pub trait NvramBackend {
+    fn load_config(&mut self) -> NvramConfig;
+    fn save_config(&mut self, cfg: &NvramConfig) -> HalResult<()>;
+    fn log_offline_telemetry(
+        &mut self,
+        sequence: u32,
+        data: &str,
+        time: Option<&TimeStruct>,
+    ) -> HalResult<u32>;
+    fn count_offline_records(&mut self) -> u32;
+    fn dump_offline_telemetry_range(
+        &mut self,
+        offset: usize,
+        max: usize,
+    ) -> alloc::vec::Vec<OfflineRecord>;
+    fn clear_offline_telemetry(&mut self) -> HalResult<()>;
+}
+
+impl<D: NvramDevice> NvramBackend for NvramManager<D> {
+    fn load_config(&mut self) -> NvramConfig {
+        NvramManager::load_config(self)
+    }
+
+    fn save_config(&mut self, cfg: &NvramConfig) -> HalResult<()> {
+        NvramManager::save_config(self, cfg)
+    }
+
+    fn log_offline_telemetry(
+        &mut self,
+        sequence: u32,
+        data: &str,
+        time: Option<&TimeStruct>,
+    ) -> HalResult<u32> {
+        NvramManager::log_offline_telemetry(self, sequence, data, time)
+    }
+
+    fn count_offline_records(&mut self) -> u32 {
+        NvramManager::count_offline_records(self)
+    }
+
+    fn dump_offline_telemetry_range(
+        &mut self,
+        offset: usize,
+        max: usize,
+    ) -> alloc::vec::Vec<OfflineRecord> {
+        NvramManager::dump_offline_telemetry_range(self, offset, max)
+    }
+
+    fn clear_offline_telemetry(&mut self) -> HalResult<()> {
+        NvramManager::clear_offline_telemetry(self)
     }
 }
 

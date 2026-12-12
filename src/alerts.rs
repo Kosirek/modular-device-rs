@@ -48,6 +48,12 @@ pub enum AlertKind {
     },
     /// Acceleration exceeded maximum threshold.
     ShockDetected { g: f32, threshold: f32 },
+    /// Hardware accelerometer INT1 shock interrupt detected.
+    HardwareShock {
+        x_high: bool,
+        y_high: bool,
+        z_high: bool,
+    },
     /// Sensor hardware communication failure.
     SensorFault { sensor: &'static str },
 }
@@ -88,6 +94,19 @@ impl AlertEvent {
             AlertKind::ShockDetected { g, threshold } => {
                 format!("{}ALERT: SHOCK {:.2}g (max {:.2}g)*", ts, g, threshold)
             }
+            AlertKind::HardwareShock {
+                x_high,
+                y_high,
+                z_high,
+            } => {
+                format!(
+                    "{}ALERT: SHOCK_INT X={} Y={} Z={}*",
+                    ts,
+                    if *x_high { 1 } else { 0 },
+                    if *y_high { 1 } else { 0 },
+                    if *z_high { 1 } else { 0 }
+                )
+            }
             AlertKind::SensorFault { sensor } => {
                 format!("{}ALERT: SENSOR_FAULT {}*", ts, sensor)
             }
@@ -101,6 +120,7 @@ pub struct AlertEngine {
     pub thresholds: AlertThresholds,
     battery_alarm_active: bool,
     temp_alarm_active: [bool; 3],
+    ext_temp_alarm_active: bool,
 }
 
 impl AlertEngine {
@@ -110,6 +130,7 @@ impl AlertEngine {
             thresholds,
             battery_alarm_active: false,
             temp_alarm_active: [false; 3],
+            ext_temp_alarm_active: false,
         }
     }
 
@@ -165,6 +186,30 @@ impl AlertEngine {
         alerts
     }
 
+    /// Check external 1-Wire (DS18B20) temperature against maximum temperature limit.
+    pub fn check_ext_temperature(
+        &mut self,
+        temp: f32,
+        time: Option<&TimeStruct>,
+    ) -> Option<AlertEvent> {
+        if temp > self.thresholds.max_temperature_c {
+            if !self.ext_temp_alarm_active {
+                self.ext_temp_alarm_active = true;
+                return Some(AlertEvent {
+                    kind: AlertKind::OverTemperature {
+                        channel: 3,
+                        temp,
+                        threshold: self.thresholds.max_temperature_c,
+                    },
+                    timestamp: time.cloned(),
+                });
+            }
+        } else if temp <= self.thresholds.max_temperature_c - 2.0 {
+            self.ext_temp_alarm_active = false;
+        }
+        None
+    }
+
     /// Check acceleration magnitude against shock limit.
     pub fn check_shock(&self, g: f32, time: Option<&TimeStruct>) -> Option<AlertEvent> {
         if g > self.thresholds.max_shock_g {
@@ -172,6 +217,26 @@ impl AlertEngine {
                 kind: AlertKind::ShockDetected {
                     g,
                     threshold: self.thresholds.max_shock_g,
+                },
+                timestamp: time.cloned(),
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Evaluate a hardware accelerometer INT1 shock event.
+    pub fn check_hardware_shock(
+        &self,
+        event: &crate::accelerometer::ShockEvent,
+        time: Option<&TimeStruct>,
+    ) -> Option<AlertEvent> {
+        if event.active {
+            Some(AlertEvent {
+                kind: AlertKind::HardwareShock {
+                    x_high: event.x_high,
+                    y_high: event.y_high,
+                    z_high: event.z_high,
                 },
                 timestamp: time.cloned(),
             })
@@ -194,7 +259,9 @@ impl AlertEngine {
 
     /// `true` if any alarm state is currently active.
     pub fn has_active_alarm(&self) -> bool {
-        self.battery_alarm_active || self.temp_alarm_active.iter().any(|&a| a)
+        self.battery_alarm_active
+            || self.temp_alarm_active.iter().any(|&a| a)
+            || self.ext_temp_alarm_active
     }
 }
 
