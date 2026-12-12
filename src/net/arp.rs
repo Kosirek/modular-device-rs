@@ -16,7 +16,9 @@ pub const ARP_TIMEOUT: u64 = 30_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u16)]
 pub enum ArpOp {
+    /// Request the MAC address for an IPv4 address.
     Request = 1,
+    /// Respond with the MAC address for an IPv4 address.
     Reply = 2,
 }
 
@@ -33,11 +35,17 @@ impl ArpOp {
 /// Decoded ARP packet fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArpPacket {
+    /// Source MAC address from the Ethernet header.
     pub eth_src: [u8; MAC_ADDRESS_LENGTH],
+    /// ARP operation code.
     pub operation: u16,
+    /// MAC address of the ARP sender.
     pub sender_mac: [u8; MAC_ADDRESS_LENGTH],
+    /// IPv4 address of the ARP sender.
     pub sender_ip: [u8; IPV4_ADDRESS_LENGTH],
+    /// MAC address of the ARP target.
     pub target_mac: [u8; MAC_ADDRESS_LENGTH],
+    /// IPv4 address of the ARP target.
     pub target_ip: [u8; IPV4_ADDRESS_LENGTH],
 }
 
@@ -98,8 +106,11 @@ pub fn parse_arp(frame: &[u8]) -> Option<ArpPacket> {
 /// ARP request progress (`arp_req`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArpState {
+    /// No resolution is in progress.
     Idle,
+    /// A request was sent and an answer is pending.
     Waiting,
+    /// The requested MAC address has been resolved.
     Resolved,
 }
 
@@ -117,9 +128,13 @@ pub enum ArpEvent {
 /// Entry in the fixed-size ARP address cache.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ArpEntry {
+    /// Cached IPv4 address.
     pub ip: [u8; IPV4_ADDRESS_LENGTH],
+    /// MAC address associated with the IPv4 address.
     pub mac: [u8; MAC_ADDRESS_LENGTH],
+    /// Timer tick at which this entry was last refreshed.
     pub last_seen: u64,
+    /// Whether this cache slot contains an active entry.
     pub valid: bool,
 }
 
@@ -133,6 +148,7 @@ pub struct ArpCache {
 }
 
 impl ArpCache {
+    /// Create an empty fixed-capacity ARP cache.
     pub const fn new() -> Self {
         Self {
             entries: [ArpEntry {
@@ -212,9 +228,13 @@ impl ArpCache {
 /// Stateful ARP resolver (the C global `arp_sended` plus `remote_mac`).
 #[derive(Debug, Clone)]
 pub struct ArpResolver {
+    /// Current request state.
     pub state: ArpState,
+    /// Resolution timeout in timer ticks.
     pub timeout: u64,
+    /// IPv4 address awaiting MAC resolution.
     pub ip_req: [u8; IPV4_ADDRESS_LENGTH],
+    /// Resolved MAC address or the broadcast fallback.
     pub remote_mac: [u8; MAC_ADDRESS_LENGTH],
 }
 
@@ -230,6 +250,7 @@ impl Default for ArpResolver {
 }
 
 impl ArpResolver {
+    /// Create an idle ARP resolver.
     pub fn new() -> Self {
         Self::default()
     }

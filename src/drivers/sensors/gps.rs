@@ -18,10 +18,13 @@ pub use crate::nmea::*;
 /// the originals so the mapping is obvious).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct GpsData {
+    /// Most recently parsed UTC time.
     pub time: GpsTime,
+    /// Most recently parsed calendar date.
     pub date: GpsDate,
     /// Position coordinates (latitude, longitude and hemispheres).
     pub coords: Coordinates,
+    /// Altitude in metres.
     pub altitude: u32,
     /// Speed, stored in km/h after conversion (`predkosc`).
     pub speed: f32,
@@ -85,6 +88,7 @@ impl Default for GpsReceiver {
 }
 
 impl GpsReceiver {
+    /// Create a GPS receiver with the default NMEA sentence registry.
     pub fn new() -> Self {
         Self::default()
     }

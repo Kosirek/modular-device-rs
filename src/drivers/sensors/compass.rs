@@ -3,7 +3,7 @@
 //! The C code reads 6 bytes over I2C and converts three big-endian 16-bit words
 //! into heading (`kurs`), pitch (`przeglebienie`) and roll (`przechyl`) in
 //! tenths of a degree. Heading is unsigned; pitch/roll are signed. That decode
-//! is the testable core; the I2C transport is abstracted behind [`I2cBus`].
+//! is the testable core; the I2C transport is abstracted behind [`I2c`].
 
 use crate::hal::{CompassConfig, HalError, HalResult, I2c};
 
@@ -47,6 +47,7 @@ pub struct Compass<I: I2c> {
 }
 
 impl<I: I2c> Compass<I> {
+    /// Create a compass device using the default I2C configuration.
     pub fn new(i2c: I) -> Self {
         Self::with_config(i2c, CompassConfig::default())
     }

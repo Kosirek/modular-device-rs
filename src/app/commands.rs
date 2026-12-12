@@ -9,14 +9,22 @@ use alloc::string::String;
 /// Telemetry emission and task scheduling interval target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntervalTarget {
+    /// Accelerometer telemetry interval.
     Acc,
+    /// Combined compass/GPS telemetry interval.
     Led,
+    /// Temperature telemetry interval.
     Temp,
+    /// Barometric pressure telemetry interval.
     Pressure,
+    /// Storage synchronization interval.
     Sync,
 }
 
 impl IntervalTarget {
+    /// Parse a target name or alias, ignoring ASCII letter case.
+    ///
+    /// Returns `None` when `name` does not identify a supported target.
     pub fn from_name(name: &str) -> Option<Self> {
         if name.eq_ignore_ascii_case("ACC") || name.eq_ignore_ascii_case("ACCELEROMETER") {
             Some(IntervalTarget::Acc)
@@ -87,8 +95,11 @@ pub enum Command {
     SetInterval(IntervalTarget, u64),
     /// Set operational IPv4 address and optional subnet and gateway (`SET IP <IP> [SUBNET] [GATEWAY]`).
     SetIp {
+        /// New operational IPv4 address.
         ip: [u8; 4],
+        /// Optional subnet mask; `None` leaves the current mask unchanged.
         subnet: Option<[u8; 4]>,
+        /// Optional gateway address; `None` leaves the current gateway unchanged.
         gateway: Option<[u8; 4]>,
     },
     /// Query count of buffered offline records (`OFFLINE COUNT` or `OFFLINE STATUS`).
@@ -96,7 +107,12 @@ pub enum Command {
     /// Dump buffered offline telemetry records (`OFFLINE DUMP [COUNT]`).
     OfflineDump(Option<usize>),
     /// Dump paginated buffered offline telemetry records (`OFFLINE DUMP <OFFSET> <COUNT>`).
-    OfflineDumpRange { offset: usize, count: usize },
+    OfflineDumpRange {
+        /// Zero-based index of the first record to include.
+        offset: usize,
+        /// Maximum number of records to include.
+        count: usize,
+    },
     /// Clear all buffered offline telemetry records (`OFFLINE CLEAR`).
     OfflineClear,
     /// Trigger an immediate SNTP time synchronization (`TIME SYNC [IP]` or `NTP SYNC [IP]`).

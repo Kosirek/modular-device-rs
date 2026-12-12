@@ -6,7 +6,9 @@
 //! mock/spy can verify it.
 
 /// The two-byte feed sequence the LPC17xx watchdog expects.
+/// First watchdog feed byte.
 pub const WDT_FEED_1: u8 = 0xAA;
+/// Second watchdog feed byte.
 pub const WDT_FEED_2: u8 = 0x55;
 /// Watchdog clock prescale used by the C code (`SystemCoreClock / 8`).
 pub const WDT_CLOCK_DIV: u32 = 8;
@@ -28,6 +30,7 @@ pub struct Watchdog<F: FnMut(u8)> {
 }
 
 impl<F: FnMut(u8)> Watchdog<F> {
+    /// Create a disabled watchdog with the supplied byte feed sink.
     pub fn new(feed: F) -> Self {
         Self {
             enabled: false,
@@ -41,6 +44,7 @@ impl<F: FnMut(u8)> Watchdog<F> {
         self.enabled = on;
     }
 
+    /// Return whether watchdog feeding is enabled.
     pub fn is_enabled(&self) -> bool {
         self.enabled
     }

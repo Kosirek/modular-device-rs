@@ -20,6 +20,7 @@ pub struct EmacDescriptor {
 pub struct EmacRxStatus {
     /// Status flags + received size (`[10:0]=RxSize-1`).
     pub info: u32,
+    /// Hardware-computed frame hash CRC.
     pub hash_crc: u32,
 }
 
@@ -27,23 +28,32 @@ pub struct EmacRxStatus {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EmacTxStatus {
+    /// Transmit status flags and completion information.
     pub info: u32,
 }
 
 /// Descriptor pointers and ring sizes attached to [`Lpc17xxEmac`] for hardware DMA transfers.
 #[derive(Debug, Clone, Copy)]
 pub struct EmacDmaRings {
+    /// Pointer to the receive descriptor array.
     pub rx_descriptors: *mut EmacDescriptor,
+    /// Pointer to the receive status array.
     pub rx_statuses: *mut EmacRxStatus,
+    /// Number of receive descriptors.
     pub rx_count: usize,
     /// Optional contiguous RX buffer pool base (avoids `u32` pointer truncation on 64-bit host tests).
     pub rx_pool: *mut u8,
+    /// Byte stride between receive buffer entries.
     pub rx_buf_stride: usize,
+    /// Pointer to the transmit descriptor array.
     pub tx_descriptors: *mut EmacDescriptor,
+    /// Pointer to the transmit status array.
     pub tx_statuses: *mut EmacTxStatus,
+    /// Number of transmit descriptors.
     pub tx_count: usize,
     /// Optional contiguous TX buffer pool base (avoids `u32` pointer truncation on 64-bit host tests).
     pub tx_pool: *mut u8,
+    /// Byte stride between transmit buffer entries.
     pub tx_buf_stride: usize,
 }
 

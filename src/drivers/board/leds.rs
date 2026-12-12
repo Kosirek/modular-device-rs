@@ -41,9 +41,13 @@ pub trait LedDriver {
 /// In-memory mock implementation of [`LedDriver`] for unit tests and simulation.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct InMemoryLedDriver {
+    /// Logical state of LED1.
     pub led1: bool,
+    /// Logical state of LED2.
     pub led2: bool,
+    /// Logical state of LED3.
     pub led3: bool,
+    /// Logical state of LED4.
     pub led4: bool,
 }
 

@@ -5,8 +5,8 @@
 //! you provide an `embedded-hal` implementation for the MCU peripherals (any
 //! LPC HAL crate); in unit tests we substitute
 //! [`embedded-hal-mock`](https://docs.rs/embedded-hal-mock) fakes. Storage uses
-//! [`embedded-sdmmc`], whose own `BlockDevice`/`TimeSource` traits live in that
-//! crate.
+//! [embedded-sdmmc](https://docs.rs/embedded-sdmmc), whose own
+//! `BlockDevice`/`TimeSource` traits live in that crate.
 //!
 //! A couple of capabilities have no `embedded-hal` equivalent — a one-shot ADC
 //! read and an append-only log sink — so those stay as small local traits with

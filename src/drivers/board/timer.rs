@@ -71,6 +71,7 @@ pub struct TimerDelay<T> {
 }
 
 impl<T: FnMut() -> u64> TimerDelay<T> {
+    /// Create a busy-wait delay adapter with the given tick resolution.
     pub fn new(resolution_us: u64, now_fn: T) -> Self {
         Self {
             now_fn,

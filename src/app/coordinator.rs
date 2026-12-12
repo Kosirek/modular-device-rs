@@ -211,10 +211,15 @@ impl AppState {
 /// Newly pressed keys detected during a keypad scan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct KeyAction {
+    /// Whether switch SW1 was newly pressed during this scan.
     pub sw1_pressed: bool,
+    /// Whether switch SW2 was newly pressed during this scan.
     pub sw2_pressed: bool,
+    /// Whether switch SW3 was newly pressed during this scan.
     pub sw3_pressed: bool,
+    /// Whether switch SW4 was newly pressed during this scan.
     pub sw4_pressed: bool,
+    /// Whether switch SW5 was newly pressed during this scan.
     pub sw5_pressed: bool,
 }
 

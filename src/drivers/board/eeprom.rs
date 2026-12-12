@@ -7,18 +7,30 @@
 use crate::hal::{EepromConfig, HalError, HalResult, SpiDevice, SpiOperation};
 
 // Instruction set.
+/// Read operation instruction.
 pub const CMD_READ: u8 = 0x03;
+/// Write operation instruction.
 pub const CMD_WRITE: u8 = 0x02;
+/// Set the write-enable latch.
 pub const CMD_WREN: u8 = 0x06;
+/// Clear the write-enable latch.
 pub const CMD_WRDI: u8 = 0x04;
+/// Read the status register.
 pub const CMD_RDSR: u8 = 0x05;
+/// Write the status register.
 pub const CMD_WRSR: u8 = 0x01;
+/// Erase a page.
 pub const CMD_ERASE_PAGE: u8 = 0x42;
+/// Erase a sector.
 pub const CMD_ERASE_SECTOR: u8 = 0xD8;
+/// Erase the complete chip.
 pub const CMD_ERASE_CHIP: u8 = 0xC7;
 
+/// EEPROM page size in bytes.
 pub const PAGE_SIZE: u32 = 256;
+/// EEPROM sector size in bytes.
 pub const SECTOR_SIZE: u32 = 32_768;
+/// Total EEPROM capacity in bytes.
 pub const CHIP_SIZE: u32 = 131_072;
 
 /// 25LC1024 driver bound to an SPI device.
@@ -28,6 +40,7 @@ pub struct Eeprom<S: SpiDevice> {
 }
 
 impl<S: SpiDevice> Eeprom<S> {
+    /// Create an EEPROM driver using the default page configuration.
     pub fn new(spi: S) -> Self {
         Self::with_config(spi, EepromConfig::default())
     }

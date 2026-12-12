@@ -12,64 +12,103 @@ use crate::hal::HalResult;
 pub const DP83848_DEFAULT_ADDR: u8 = 1;
 
 // Standard MII Registers (IEEE 802.3u Clause 22)
+/// Basic Mode Control Register address.
 pub const REG_BMCR: u8 = 0x00;
+/// Basic Mode Status Register address.
 pub const REG_BMSR: u8 = 0x01;
+/// PHY Identifier Register 1 address.
 pub const REG_PHYIDR1: u8 = 0x02;
+/// PHY Identifier Register 2 address.
 pub const REG_PHYIDR2: u8 = 0x03;
+/// Auto-negotiation Advertisement Register address.
 pub const REG_ANAR: u8 = 0x04;
+/// Link Partner Ability Register address.
 pub const REG_ANLPAR: u8 = 0x05;
+/// Auto-negotiation Expansion Register address.
 pub const REG_ANER: u8 = 0x06;
 
 // DP83848 Vendor-Specific Registers
+/// PHY Status Register address.
 pub const REG_PHYSTS: u8 = 0x10;
+/// MII Interrupt Control Register address.
 pub const REG_MICR: u8 = 0x11;
+/// MII Interrupt Status Register address.
 pub const REG_MISR: u8 = 0x12;
 
 // BMCR (Basic Mode Control Register) bits
+/// Software reset control bit.
 pub const BMCR_RESET: u16 = 1 << 15;
+/// Loopback control bit.
 pub const BMCR_LOOPBACK: u16 = 1 << 14;
+/// 100 Mbps speed selection bit.
 pub const BMCR_SPEED_100: u16 = 1 << 13;
+/// Auto-negotiation enable bit.
 pub const BMCR_AN_ENABLE: u16 = 1 << 12;
+/// Power-down control bit.
 pub const BMCR_POWER_DOWN: u16 = 1 << 11;
+/// Electrical isolation control bit.
 pub const BMCR_ISOLATE: u16 = 1 << 10;
+/// Auto-negotiation restart control bit.
 pub const BMCR_RESTART_AN: u16 = 1 << 9;
+/// Full-duplex selection bit.
 pub const BMCR_FULL_DUPLEX: u16 = 1 << 8;
+/// Collision-test control bit.
 pub const BMCR_COLLISION_TEST: u16 = 1 << 7;
 
 // BMSR (Basic Mode Status Register) bits
+/// 100BASE-TX full-duplex capability bit.
 pub const BMSR_100_TX_FD: u16 = 1 << 14;
+/// 100BASE-TX half-duplex capability bit.
 pub const BMSR_100_TX_HD: u16 = 1 << 13;
+/// 10BASE-T full-duplex capability bit.
 pub const BMSR_10_FD: u16 = 1 << 12;
+/// 10BASE-T half-duplex capability bit.
 pub const BMSR_10_HD: u16 = 1 << 11;
+/// Auto-negotiation complete status bit.
 pub const BMSR_AN_COMPLETE: u16 = 1 << 5;
+/// Remote-fault status bit.
 pub const BMSR_REMOTE_FAULT: u16 = 1 << 4;
+/// Auto-negotiation capability bit.
 pub const BMSR_AN_ABILITY: u16 = 1 << 3;
+/// Link-status bit.
 pub const BMSR_LINK_STATUS: u16 = 1 << 2;
+/// Jabber-detect status bit.
 pub const BMSR_JABBER_DETECT: u16 = 1 << 1;
+/// Extended-capability status bit.
 pub const BMSR_EXTENDED_CAP: u16 = 1 << 0;
 
 // PHYSTS (DP83848 PHY Status Register) bits
+/// Link-status bit in the PHY status register.
 pub const PHYSTS_LINK_STATUS: u16 = 1 << 0;
+/// 10 Mbps speed status bit (clear means 100 Mbps).
 pub const PHYSTS_SPEED_10: u16 = 1 << 1; // 0 = 100 Mbps, 1 = 10 Mbps
+/// Full-duplex status bit (clear means half duplex).
 pub const PHYSTS_DUPLEX_FULL: u16 = 1 << 2; // 1 = Full Duplex, 0 = Half Duplex
+/// Loopback status bit.
 pub const PHYSTS_LOOPBACK: u16 = 1 << 3;
+/// Auto-negotiation complete status bit.
 pub const PHYSTS_AN_COMPLETE: u16 = 1 << 4;
 
 /// Expected DP83848 OUI and model identifier.
 pub const DP83848_PHY_ID: u32 = 0x20005C90;
+/// Mask applied to a PHY identifier to remove revision bits.
 pub const DP83848_PHY_ID_MASK: u32 = 0xFFFFFFF0;
 
 /// Link communication speed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkSpeed {
+    /// 10 megabits per second.
     Speed10Mbps,
+    /// 100 megabits per second.
     Speed100Mbps,
 }
 
 /// Link duplex mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DuplexMode {
+    /// Half-duplex communication.
     HalfDuplex,
+    /// Full-duplex communication.
     FullDuplex,
 }
 
@@ -205,6 +244,7 @@ impl<M: MiiBus> Dp83848<M> {
 /// Simulated in-memory MII management bus for unit tests and host simulation.
 #[derive(Debug, Clone)]
 pub struct InMemoryMiiBus {
+    /// Register file indexed by the 5-bit MII register address.
     pub registers: [u16; 32],
 }
 

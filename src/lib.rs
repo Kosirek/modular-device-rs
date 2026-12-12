@@ -9,6 +9,7 @@
 //! * [`app`] – application super-loop coordinator, safety alert engine, and remote UDP commands.
 
 #![cfg_attr(not(test), no_std)]
+#![warn(missing_docs)]
 
 extern crate alloc;
 

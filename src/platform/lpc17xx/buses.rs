@@ -227,10 +227,15 @@ pub struct Lpc17xxI2c {
 }
 
 impl Lpc17xxI2c {
+    /// Assert acknowledge control bit.
     pub const I2C_AA: u32 = 1 << 2;
+    /// Serial interrupt status control bit.
     pub const I2C_SI: u32 = 1 << 3;
+    /// Stop condition control bit.
     pub const I2C_STO: u32 = 1 << 4;
+    /// Start condition control bit.
     pub const I2C_STA: u32 = 1 << 5;
+    /// Enable I2C interface control bit.
     pub const I2C_EN: u32 = 1 << 6;
 
     /// Point to LPC1768 physical `I2C0..2`.

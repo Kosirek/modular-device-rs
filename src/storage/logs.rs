@@ -1,8 +1,8 @@
 //! Timestamped logging, ported from `logs.c`.
 //!
 //! The firmware writes timestamped lines to a FatFs file. Here the storage is
-//! abstracted behind [`LogSink`], so tests use an in-memory sink and assert on
-//! the exact formatting. The timestamp comes from an [`rtc::TimeStruct`] plus a
+//! abstracted behind [`crate::hal::LogSink`], so tests use an in-memory sink and assert on
+//! the exact formatting. The timestamp comes from a [`crate::rtc::TimeStruct`] plus a
 //! monotonic tick, matching `add_log`.
 
 use crate::hal::{HalResult, LogSink};
@@ -21,6 +21,7 @@ pub struct Logger<S: LogSink> {
 }
 
 impl<S: LogSink> Logger<S> {
+    /// Create a logger around `sink` in the initially disabled state.
     pub fn new(sink: S) -> Self {
         Self {
             sink,

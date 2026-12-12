@@ -14,7 +14,10 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-/// Configurable safety thresholds.
+/// Configurable safety limits used by [`AlertEngine`].
+///
+/// The defaults are 10.8 V for the battery, 60.0 degrees C for temperature,
+/// and 2.5 g for acceleration.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AlertThresholds {
     /// Minimum power supply battery voltage before alarm (Volts).
@@ -35,38 +38,62 @@ impl Default for AlertThresholds {
     }
 }
 
-/// Category and parameters of a detected safety alert.
+/// Category and measured values associated with a detected safety alert.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AlertKind {
     /// Battery voltage dropped below minimum threshold.
-    LowBattery { voltage: f32, threshold: f32 },
+    LowBattery {
+        /// Measured battery voltage in volts.
+        voltage: f32,
+        /// Configured minimum battery voltage in volts.
+        threshold: f32,
+    },
     /// ADC temperature exceeded maximum threshold on specified channel (0..2).
     OverTemperature {
+        /// Temperature channel; channel 3 denotes the external 1-Wire sensor.
         channel: u8,
+        /// Measured temperature in degrees Celsius.
         temp: f32,
+        /// Configured maximum temperature in degrees Celsius.
         threshold: f32,
     },
     /// Acceleration exceeded maximum threshold.
-    ShockDetected { g: f32, threshold: f32 },
+    ShockDetected {
+        /// Measured acceleration magnitude in g.
+        g: f32,
+        /// Configured maximum acceleration in g.
+        threshold: f32,
+    },
     /// Hardware accelerometer INT1 shock interrupt detected.
     HardwareShock {
+        /// Whether the hardware reports the X axis above its configured limit.
         x_high: bool,
+        /// Whether the hardware reports the Y axis above its configured limit.
         y_high: bool,
+        /// Whether the hardware reports the Z axis above its configured limit.
         z_high: bool,
     },
     /// Sensor hardware communication failure.
-    SensorFault { sensor: &'static str },
+    SensorFault {
+        /// Caller-provided name of the sensor that failed.
+        sensor: &'static str,
+    },
 }
 
-/// A timestamped alert event.
+/// A safety alert together with the time at which it was detected, when available.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AlertEvent {
+    /// Alert category and its measurement/threshold data.
     pub kind: AlertKind,
+    /// RTC time when the alert was detected, or `None` if no time was supplied.
     pub timestamp: Option<TimeStruct>,
 }
 
 impl AlertEvent {
-    /// Format alert into a standard telemetry protocol line ending with `*`.
+    /// Format the event as a telemetry line ending in `*`.
+    ///
+    /// When a timestamp is present it is formatted as ISO time, followed by a
+    /// space. The alert payload includes the measured value and threshold.
     pub fn format_line(&self) -> String {
         let ts = self
             .timestamp
@@ -114,9 +141,15 @@ impl AlertEvent {
     }
 }
 
-/// Edge-triggered state machine monitoring sensor readings for threshold breaches.
+/// Monitors sensor readings and tracks active battery and temperature alarms.
+///
+/// Battery and temperature alerts are edge-triggered: a new event is emitted
+/// when a reading crosses its limit, and the active state clears only after
+/// the corresponding hysteresis threshold is reached. Shock and sensor-fault
+/// events are reported per call and do not affect [`Self::has_active_alarm`].
 #[derive(Debug, Clone, Default)]
 pub struct AlertEngine {
+    /// Thresholds applied to battery voltage, temperature, and shock readings.
     pub thresholds: AlertThresholds,
     battery_alarm_active: bool,
     temp_alarm_active: [bool; 3],
@@ -124,7 +157,9 @@ pub struct AlertEngine {
 }
 
 impl AlertEngine {
-    /// Create a new alert engine with the given threshold limits.
+    /// Create an alert engine with the supplied threshold limits.
+    ///
+    /// All alarm states start inactive.
     pub fn new(thresholds: AlertThresholds) -> Self {
         Self {
             thresholds,
@@ -134,7 +169,11 @@ impl AlertEngine {
         }
     }
 
-    /// Check power supply voltage, triggering an alert on the transition to undervoltage.
+    /// Check battery voltage and report the transition below the minimum limit.
+    ///
+    /// After triggering, another alert is suppressed until voltage reaches at
+    /// least 0.3 V above the minimum. The supplied time is copied into any
+    /// returned event.
     pub fn check_battery(&mut self, voltage: f32, time: Option<&TimeStruct>) -> Option<AlertEvent> {
         if voltage < self.thresholds.min_battery_voltage {
             if !self.battery_alarm_active {
@@ -156,7 +195,10 @@ impl AlertEngine {
         None
     }
 
-    /// Check all 3 temperature channels against maximum temperature limit.
+    /// Check the three onboard temperature channels against the maximum limit.
+    ///
+    /// Returns one event per newly over-limit channel. Each channel's alarm
+    /// clears when its reading is at least 2.0 degrees C below the limit.
     pub fn check_temperatures(
         &mut self,
         temps: &[f32; 3],
@@ -186,7 +228,10 @@ impl AlertEngine {
         alerts
     }
 
-    /// Check external 1-Wire (DS18B20) temperature against maximum temperature limit.
+    /// Check the external 1-Wire (DS18B20) temperature against the maximum limit.
+    ///
+    /// The external sensor is reported as channel 3. Its alarm clears when the
+    /// reading is at least 2.0 degrees C below the limit.
     pub fn check_ext_temperature(
         &mut self,
         temp: f32,
@@ -210,7 +255,10 @@ impl AlertEngine {
         None
     }
 
-    /// Check acceleration magnitude against shock limit.
+    /// Compare acceleration magnitude with the shock limit.
+    ///
+    /// Returns an event for every call whose value is above the limit; this
+    /// check does not maintain an active-alarm state.
     pub fn check_shock(&self, g: f32, time: Option<&TimeStruct>) -> Option<AlertEvent> {
         if g > self.thresholds.max_shock_g {
             Some(AlertEvent {
@@ -225,7 +273,9 @@ impl AlertEngine {
         }
     }
 
-    /// Evaluate a hardware accelerometer INT1 shock event.
+    /// Convert an active accelerometer INT1 event into an alert.
+    ///
+    /// Returns `None` when the hardware event is inactive.
     pub fn check_hardware_shock(
         &self,
         event: &crate::accelerometer::ShockEvent,
@@ -245,7 +295,9 @@ impl AlertEngine {
         }
     }
 
-    /// Report a sensor communication fault.
+    /// Create an event describing a sensor communication fault.
+    ///
+    /// The sensor name is stored in the event and the supplied time is copied.
     pub fn report_sensor_fault(
         &self,
         sensor: &'static str,
@@ -257,7 +309,9 @@ impl AlertEngine {
         }
     }
 
-    /// `true` if any alarm state is currently active.
+    /// Return whether a battery or temperature alarm is currently active.
+    ///
+    /// Shock and sensor-fault events are transient and are not included.
     pub fn has_active_alarm(&self) -> bool {
         self.battery_alarm_active
             || self.temp_alarm_active.iter().any(|&a| a)

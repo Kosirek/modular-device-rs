@@ -8,8 +8,11 @@ use crate::onewire::{crc8_dallas, OneWire};
 use embedded_hal::delay::DelayNs;
 use embedded_hal::digital::{InputPin, OutputPin};
 
+/// Skip-ROM command.
 pub const CMD_SKIP_ROM: u8 = 0xCC;
+/// Start-temperature-conversion command.
 pub const CMD_CONVERT_T: u8 = 0x44;
+/// Read-scratchpad command.
 pub const CMD_READ_SCRATCHPAD: u8 = 0xBE;
 
 /// DS18B20 1-Wire digital thermometer driver.

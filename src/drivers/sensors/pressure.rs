@@ -19,16 +19,27 @@ pub const MS5534_ADC_ADDR: u8 = 0xEE >> 1;
 /// firmware reads from the device EEPROM.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PressureCalibration {
+    /// Calibration word C1.
     pub c1: u16,
+    /// Calibration word C2.
     pub c2: u16,
+    /// Calibration word C3.
     pub c3: u16,
+    /// Calibration word C4.
     pub c4: u16,
+    /// Calibration word C5.
     pub c5: u16,
+    /// Calibration word C6.
     pub c6: u16,
+    /// Calibration word C7.
     pub c7: u16,
+    /// Calibration coefficient A.
     pub a: u16,
+    /// Calibration coefficient B.
     pub b: u16,
+    /// Calibration coefficient C.
     pub c: u16,
+    /// Calibration coefficient D.
     pub d: u16,
 }
 
@@ -176,9 +187,13 @@ impl<I: I2c> PressureSensor<I> {
 /// between starting/reading pressure and temperature conversions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PressureStep {
+    /// Start a pressure conversion.
     StartPressure,
+    /// Read the pressure conversion result.
     ReadPressure,
+    /// Start a temperature conversion.
     StartTemperature,
+    /// Read the temperature conversion result.
     ReadTemperature,
 }
 

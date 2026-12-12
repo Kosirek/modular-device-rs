@@ -82,9 +82,13 @@ pub struct I2cConfig {
 /// UART character word length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DataBits {
+    /// Five data bits per UART character.
     Five,
+    /// Six data bits per UART character.
     Six,
+    /// Seven data bits per UART character.
     Seven,
+    /// Eight data bits per UART character.
     #[default]
     Eight,
 }
@@ -92,17 +96,22 @@ pub enum DataBits {
 /// UART parity generation and check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Parity {
+    /// Parity is disabled.
     #[default]
     None,
+    /// Odd parity is generated and checked.
     Odd,
+    /// Even parity is generated and checked.
     Even,
 }
 
 /// UART stop bit count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StopBits {
+    /// One stop bit per UART character.
     #[default]
     One,
+    /// Two stop bits per UART character.
     Two,
 }
 

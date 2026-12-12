@@ -6,21 +6,33 @@
 use crate::net::{chksum16, IPV4_ADDRESS_LENGTH, MAC_ADDRESS_LENGTH};
 use alloc::vec::Vec;
 
+/// Ethernet EtherType for IPv4.
 pub const ETHERTYPE_IPV4: u16 = 0x0800;
+/// IPv4 protocol number for ICMP.
 pub const IP_PROTO_ICMP: u8 = 0x01;
+/// ICMP Echo Reply message type.
 pub const ICMP_TYPE_ECHO_REPLY: u8 = 0;
+/// ICMP Echo Request message type.
 pub const ICMP_TYPE_ECHO_REQUEST: u8 = 8;
+/// Echo request/reply ICMP code.
 pub const ICMP_CODE_ECHO: u8 = 0;
 
 /// Parsed view of an ICMP Echo Request frame.
 #[derive(Debug, PartialEq, Eq)]
 pub struct IcmpEchoRequest<'a> {
+    /// Source Ethernet MAC address.
     pub src_mac: &'a [u8; MAC_ADDRESS_LENGTH],
+    /// Destination Ethernet MAC address.
     pub dest_mac: &'a [u8; MAC_ADDRESS_LENGTH],
+    /// Source IPv4 address.
     pub src_ip: &'a [u8; IPV4_ADDRESS_LENGTH],
+    /// Destination IPv4 address.
     pub dest_ip: &'a [u8; IPV4_ADDRESS_LENGTH],
+    /// Echo identifier copied into the reply.
     pub identifier: u16,
+    /// Echo sequence number copied into the reply.
     pub sequence_number: u16,
+    /// Echo payload bytes.
     pub payload: &'a [u8],
 }
 

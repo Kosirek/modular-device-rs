@@ -10,8 +10,11 @@ use crate::net::{chksum16, IPV4_ADDRESS_LENGTH, MAC_ADDRESS_LENGTH};
 #[cfg(not(test))]
 use alloc::{vec, vec::Vec};
 
+/// DHCP server UDP port.
 pub const DHCP_SERVER_PORT: u16 = 67;
+/// DHCP client UDP port.
 pub const DHCP_CLIENT_PORT: u16 = 68;
+/// IPv4 protocol number for UDP.
 pub const IP_PROTO_UDP: u8 = 0x11;
 
 const DHCP_OP_BOOTREQUEST: u8 = 1;
@@ -22,10 +25,15 @@ const DHCP_FLAG_BROADCAST: u16 = 0x8000;
 const DHCP_MAGIC_COOKIE: u32 = 0x6382_5363;
 
 // Message types (option 53).
+/// DHCPDISCOVER message type.
 pub const DHCPDISCOVER: u8 = 1;
+/// DHCPOFFER message type.
 pub const DHCPOFFER: u8 = 2;
+/// DHCPREQUEST message type.
 pub const DHCPREQUEST: u8 = 3;
+/// DHCPACK message type.
 pub const DHCPACK: u8 = 5;
+/// DHCPNAK message type.
 pub const DHCPNAK: u8 = 6;
 
 // Option codes.
@@ -46,29 +54,44 @@ const UDP_HDR_LEN: usize = 8;
 /// Fixed BOOTP part length (everything before `options`): op..magic_cookie.
 const BOOTP_FIXED_LEN: usize = 1 + 1 + 1 + 1 + 4 + 2 + 2 + 4 + 4 + 4 + 4 + 16 + 64 + 128 + 4;
 
+/// Retransmission interval in milliseconds.
 pub const DHCP_RETRY_TIMEOUT_MS: u64 = 2000;
+/// Number of DHCP timer ticks per millisecond.
 pub const DHCP_TICKS_PER_MS: u64 = 10;
+/// Maximum DHCP discovery/request retransmissions.
 pub const DHCP_MAX_RETRIES: u8 = 4;
 
 /// DHCP client state (`dhcp_state`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DhcpState {
+    /// Initial state before DHCP discovery begins.
     Init,
+    /// Waiting for a DHCP offer after discovery.
     Selecting,
+    /// Waiting for acknowledgement after requesting an offer.
     Requesting,
+    /// Lease is active and the client is configured.
     Bound,
+    /// Renewing the current lease with the originating server.
     Renewing,
+    /// Rebinding the lease when the server is unavailable.
     Rebinding,
 }
 
 /// Lease info populated from an ACK (the C globals `dhcp_*`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DhcpLease {
+    /// IPv4 address assigned by the DHCP server.
     pub assigned_ip: [u8; IPV4_ADDRESS_LENGTH],
+    /// IPv4 subnet mask for the assigned address.
     pub subnet_mask: [u8; IPV4_ADDRESS_LENGTH],
+    /// Default gateway IPv4 address.
     pub gateway: [u8; IPV4_ADDRESS_LENGTH],
+    /// DNS server IPv4 address.
     pub dns: [u8; IPV4_ADDRESS_LENGTH],
+    /// Offering/acknowledging DHCP server IPv4 address.
     pub server_ip: [u8; IPV4_ADDRESS_LENGTH],
+    /// Lease lifetime in seconds.
     pub lease_time_secs: u32,
 }
 
@@ -224,18 +247,27 @@ pub enum DhcpAction {
 /// DHCP client state machine (C statics `state`, `transaction_id`, ...).
 #[derive(Debug, Clone)]
 pub struct DhcpClient {
+    /// Current DHCP state-machine state.
     pub state: DhcpState,
+    /// Transaction identifier used for the BOOTP exchange.
     pub xid: u32,
+    /// Number of retransmissions sent for the current phase.
     pub retries: u8,
+    /// Timer tick at which the next retransmission is due.
     pub next_retry_at: u64,
+    /// Timer tick at which renewal begins.
     pub renew_at: u64,
+    /// Timer tick at which rebinding begins.
     pub rebind_at: u64,
+    /// Timer tick at which the lease expires.
     pub expire_at: u64,
+    /// Address and server parameters learned from DHCP.
     pub lease: DhcpLease,
     local_mac: [u8; MAC_ADDRESS_LENGTH],
 }
 
 impl DhcpClient {
+    /// Create a DHCP client for the given local Ethernet MAC address.
     pub fn new(local_mac: [u8; MAC_ADDRESS_LENGTH]) -> Self {
         Self {
             state: DhcpState::Init,

@@ -19,8 +19,11 @@ pub const MAX_LEN_NMEA: usize = 80;
 /// Time-of-day from a GPS/NMEA fix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct GpsTime {
+    /// Hour in UTC from 0 through 23.
     pub hour: u8,
+    /// Minute from 0 through 59.
     pub minute: u8,
+    /// Second from 0 through 59.
     pub second: u8,
 }
 
@@ -48,8 +51,11 @@ impl GpsTime {
 /// Calendar date from a GPS/NMEA fix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct GpsDate {
+    /// Four-digit calendar year.
     pub year: u16,
+    /// Month number from 1 through 12.
     pub month: u8,
+    /// Day of the month from 1 through 31.
     pub day: u8,
 }
 

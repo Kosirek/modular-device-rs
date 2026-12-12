@@ -3,7 +3,7 @@
 //! Port of the telemetry formatting and logging loops from `mainPrg.c`.
 //! Handles formatting sensor readings (accelerometer, electronic compass,
 //! GPS time/coordinates, temperature/voltage, barometric pressure) into standard strings for:
-//! 1. Appending to the SD card `data.log` file via [`DataLogger`].
+//! 1. Appending to the SD card `data.log` file via [`crate::telemetry::DataLogger`].
 //! 2. Transmitting as UDP broadcast payloads via [`crate::net_stack::NetworkStack`].
 
 use crate::accelerometer::AccSample;
@@ -83,7 +83,12 @@ pub enum TelemetryRecord {
     /// Decoded GPS timestamp and coordinates.
     Gps(GpsData),
     /// Temperatures and supply voltage.
-    Temperature { temp: [f32; 3], power_volt: f32 },
+    Temperature {
+        /// Three-axis temperature sensor readings.
+        temp: [f32; 3],
+        /// Current power supply voltage.
+        power_volt: f32,
+    },
     /// Barometric pressure and sensor temperature.
     Pressure(PressureReading),
     /// Custom / arbitrary telemetry string.

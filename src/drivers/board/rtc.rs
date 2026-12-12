@@ -8,13 +8,21 @@
 /// Calendar/clock value. Mirrors the C `time_struct`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TimeStruct {
+    /// Full calendar year.
     pub year: u16,
+    /// Zero-based day of the year.
     pub day_of_year: u16,
+    /// Month number from 1 through 12.
     pub month: u8,
+    /// Day of the month from 1 through 31.
     pub day_of_month: u8,
+    /// Day of the week, where 0 is Sunday and 6 is Saturday.
     pub day_of_week: u8,
+    /// Hour from 0 through 23.
     pub hour: u8,
+    /// Minute from 0 through 59.
     pub minute: u8,
+    /// Second from 0 through 59.
     pub second: u8,
 }
 

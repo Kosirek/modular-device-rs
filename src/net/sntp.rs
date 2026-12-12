@@ -1,7 +1,8 @@
 //! Simple Network Time Protocol (SNTP) client over UDP (port 123).
 //!
 //! Conforms to RFC 4330. Generates 48-byte NTPv4 Client requests and decodes
-//! Transmit Timestamps from NTP servers to synchronize the system [`TimeStruct`] / RTC.
+//! Transmit Timestamps from NTP servers to synchronize the system
+//! [`crate::rtc::TimeStruct`] / RTC.
 
 use crate::rtc::TimeStruct;
 

@@ -14,7 +14,9 @@ pub const UDP_FRAME_TYPE: u16 = 0x0800;
 
 /// Header lengths (packed, matching the C structs).
 pub const ETHER_HDR_LEN: usize = 14;
+/// Length of an IPv4 header.
 pub const IP_HDR_LEN: usize = 20;
+/// Length of a UDP header.
 pub const UDP_HDR_LEN: usize = 8;
 /// Combined Ethernet + IP + UDP header length (`HdrLen`).
 pub const HDR_LEN: usize = ETHER_HDR_LEN + IP_HDR_LEN + UDP_HDR_LEN;
@@ -39,9 +41,13 @@ fn checksum_valid_with_pseudo_header(pseudo_header: &[u8], datagram: &[u8]) -> b
 /// `LocalIP`, `RemoteIP`).
 #[derive(Debug, Clone, Copy)]
 pub struct Endpoint {
+    /// Local Ethernet MAC address.
     pub local_mac: [u8; MAC_ADDRESS_LENGTH],
+    /// Remote Ethernet MAC address.
     pub remote_mac: [u8; MAC_ADDRESS_LENGTH],
+    /// Local IPv4 address.
     pub local_ip: [u8; IPV4_ADDRESS_LENGTH],
+    /// Remote IPv4 address.
     pub remote_ip: [u8; IPV4_ADDRESS_LENGTH],
 }
 
@@ -163,10 +169,15 @@ pub fn build_udp_raw_frame(
 /// View over a received frame's header fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UdpView<'a> {
+    /// Destination MAC address bytes.
     pub dest_mac: &'a [u8],
+    /// Destination IPv4 address bytes.
     pub dest_ip: &'a [u8],
+    /// UDP source port.
     pub src_port: u16,
+    /// UDP destination port.
     pub dest_port: u16,
+    /// UDP payload bytes.
     pub payload: &'a [u8],
 }
 

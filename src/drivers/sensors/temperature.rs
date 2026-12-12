@@ -43,9 +43,13 @@ pub fn iir(old: f32, sample: f32) -> f32 {
 /// Holds the filtered readings (the C globals `temp[3]` and `power_volt`).
 #[derive(Debug, Clone, Copy)]
 pub struct TemperatureSensor {
+    /// Filtered readings for the three temperature channels.
     pub temp: [f32; TEMP_CHANNELS],
+    /// Filtered supply-voltage reading.
     pub power_volt: f32,
+    /// Whether the sensor has received and seeded its first sample.
     pub initialized: bool,
+    /// ADC channels and scaling/filter configuration.
     pub config: TemperatureConfig,
 }
 
@@ -61,6 +65,7 @@ impl Default for TemperatureSensor {
 }
 
 impl TemperatureSensor {
+    /// Create a sensor using default ADC channels and scaling.
     pub fn new() -> Self {
         Self::default()
     }

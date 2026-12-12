@@ -11,11 +11,16 @@ use crate::hal::{HalError, HalResult, SpiDevice};
 use crate::rtc::TimeStruct;
 use alloc::string::String;
 
+/// Magic header for serialized device configuration.
 pub const CONFIG_MAGIC: &[u8; 8] = b"UMCFG01\0";
+/// Magic header for serialized panic/crash records.
 pub const PANIC_MAGIC: &[u8; 8] = b"UMPANIC1";
+/// Magic header for serialized offline telemetry records.
 pub const TELEMETRY_MAGIC: &[u8; 8] = b"UMTEL01\0";
 
+/// EEPROM address of the configuration page.
 pub const CONFIG_EEPROM_ADDR: u32 = 0x0000;
+/// EEPROM address of the panic record page.
 pub const PANIC_EEPROM_ADDR: u32 = 0x0100;
 
 /// First page available for emergency offline telemetry buffering.
@@ -59,21 +64,37 @@ impl From<HalError> for NvramError {
 /// Persistent device configuration saved in non-volatile memory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NvramConfig {
+    /// Whether DHCP address acquisition is enabled.
     pub dhcp_enabled: bool,
+    /// Assigned IPv4 address.
     pub ip: [u8; 4],
+    /// IPv4 subnet mask.
     pub subnet: [u8; 4],
+    /// IPv4 default gateway.
     pub gateway: [u8; 4],
+    /// Ethernet MAC address.
     pub mac: [u8; 6],
+    /// Local UDP listen port.
     pub local_port: u16,
+    /// Remote UDP destination port.
     pub remote_port: u16,
+    /// UDP command port.
     pub command_port: u16,
+    /// Accelerometer sample interval in milliseconds.
     pub acc_interval: u64,
+    /// LED update interval in milliseconds.
     pub led_interval: u64,
+    /// Temperature sample interval in milliseconds.
     pub temp_interval: u64,
+    /// Pressure sample interval in milliseconds.
     pub pressure_interval: u64,
+    /// Log file synchronization interval in milliseconds.
     pub file_sync_interval: u64,
+    /// Default enabled power-domain mask.
     pub default_power_mask: u8,
+    /// Persistent device boot counter.
     pub boot_count: u32,
+    /// Persistent crash counter.
     pub crash_count: u32,
 }
 
@@ -228,11 +249,14 @@ impl NvramConfig {
 /// Post-mortem crash report stored in EEPROM.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PanicRecord {
+    /// Crash message captured during the panic.
     pub message: String,
+    /// RTC timestamp at which the panic was recorded, if known.
     pub timestamp: Option<TimeStruct>,
 }
 
 impl PanicRecord {
+    /// Serialize the panic record into a fixed EEPROM page.
     pub fn serialize(&self) -> [u8; PAGE_SIZE as usize] {
         let mut buf = [0u8; PAGE_SIZE as usize];
         buf[0..8].copy_from_slice(PANIC_MAGIC);
@@ -259,6 +283,7 @@ impl PanicRecord {
         buf
     }
 
+    /// Deserialize and validate a fixed EEPROM panic page.
     pub fn deserialize(buf: &[u8; PAGE_SIZE as usize]) -> Result<Self, NvramError> {
         if &buf[0..8] != PANIC_MAGIC {
             return Err(NvramError::InvalidMagic);
@@ -296,12 +321,16 @@ impl PanicRecord {
 /// Compact telemetry record saved to offline emergency EEPROM buffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OfflineRecord {
+    /// Monotonic or application sequence number.
     pub sequence: u32,
+    /// RTC timestamp associated with the record, if available.
     pub timestamp: Option<TimeStruct>,
+    /// Serialized telemetry line.
     pub data: String,
 }
 
 impl OfflineRecord {
+    /// Serialize the offline record into a fixed EEPROM page.
     pub fn serialize(&self) -> [u8; PAGE_SIZE as usize] {
         let mut buf = [0u8; PAGE_SIZE as usize];
         buf[0..8].copy_from_slice(TELEMETRY_MAGIC);
@@ -330,6 +359,7 @@ impl OfflineRecord {
         buf
     }
 
+    /// Deserialize and validate a fixed EEPROM offline telemetry page.
     pub fn deserialize(buf: &[u8; PAGE_SIZE as usize]) -> Result<Self, NvramError> {
         if &buf[0..8] != TELEMETRY_MAGIC {
             return Err(NvramError::InvalidMagic);
@@ -372,7 +402,9 @@ impl OfflineRecord {
 
 /// Abstract non-volatile memory device interface.
 pub trait NvramDevice {
+    /// Read bytes starting at `addr` into `buf`.
     fn read_bytes(&mut self, addr: u32, buf: &mut [u8]) -> HalResult<()>;
+    /// Write `data` starting at `addr`.
     fn write_bytes(&mut self, addr: u32, data: &[u8]) -> HalResult<()>;
 }
 
@@ -398,6 +430,7 @@ impl<S: SpiDevice> NvramDevice for crate::eeprom::Eeprom<S> {
 
 /// In-memory simulated NVRAM block (128 KB) for tests and host demo.
 pub struct InMemoryNvram {
+    /// Backing byte array representing the simulated EEPROM.
     pub memory: [u8; CHIP_SIZE as usize],
 }
 
@@ -437,6 +470,7 @@ pub struct NvramManager<D: NvramDevice> {
 }
 
 impl<D: NvramDevice> NvramManager<D> {
+    /// Create a manager around an NVRAM device.
     pub fn new(device: D) -> Self {
         Self { device }
     }
@@ -588,20 +622,26 @@ impl<D: NvramDevice> NvramManager<D> {
 /// Object-safe NVRAM manager backend used by [`crate::app::App`] to persist
 /// configuration and manage the offline emergency telemetry buffer.
 pub trait NvramBackend {
+    /// Load the persistent device configuration.
     fn load_config(&mut self) -> NvramConfig;
+    /// Persist the complete device configuration.
     fn save_config(&mut self, cfg: &NvramConfig) -> HalResult<()>;
+    /// Append one offline telemetry record.
     fn log_offline_telemetry(
         &mut self,
         sequence: u32,
         data: &str,
         time: Option<&TimeStruct>,
     ) -> HalResult<u32>;
+    /// Count stored offline telemetry records.
     fn count_offline_records(&mut self) -> u32;
+    /// Dump a bounded range of offline telemetry records.
     fn dump_offline_telemetry_range(
         &mut self,
         offset: usize,
         max: usize,
     ) -> alloc::vec::Vec<OfflineRecord>;
+    /// Clear all offline telemetry records.
     fn clear_offline_telemetry(&mut self) -> HalResult<()>;
 }
 

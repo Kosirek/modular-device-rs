@@ -8,15 +8,25 @@
 use crate::hal::{AccelerometerConfig, HalError, HalResult, SpiDevice};
 
 // Register map (subset used by the firmware).
+/// Control register 1 address.
 pub const CTRL_REG1: u8 = 0x20;
+/// Control register 2 address.
 pub const CTRL_REG2: u8 = 0x21;
+/// Status register address.
 pub const STATUS_REG: u8 = 0x27;
+/// X-axis output register address.
 pub const OUT_X: u8 = 0x29;
+/// Y-axis output register address.
 pub const OUT_Y: u8 = 0x2B;
+/// Z-axis output register address.
 pub const OUT_Z: u8 = 0x2D;
+/// Interrupt 1 configuration register address.
 pub const INT1_CFG: u8 = 0x30;
+/// Interrupt 1 source register address.
 pub const INT1_SRC: u8 = 0x31;
+/// Interrupt 1 threshold register address.
 pub const INT1_THS: u8 = 0x32;
+/// Interrupt 1 duration register address.
 pub const INT1_DURATION: u8 = 0x33;
 /// OR'd into a register address to request a read.
 pub const READ_CONF: u8 = 0x80;
@@ -24,9 +34,13 @@ pub const READ_CONF: u8 = 0x80;
 /// Shock / motion threshold detection event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ShockEvent {
+    /// Whether an interrupt event was detected.
     pub active: bool,
+    /// Whether the X-axis threshold was exceeded.
     pub x_high: bool,
+    /// Whether the Y-axis threshold was exceeded.
     pub y_high: bool,
+    /// Whether the Z-axis threshold was exceeded.
     pub z_high: bool,
 }
 
@@ -34,8 +48,11 @@ pub struct ShockEvent {
 /// values (the C code stored these in `char`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AccSample {
+    /// Converted X-axis reading.
     pub x: i16,
+    /// Converted Y-axis reading.
     pub y: i16,
+    /// Converted Z-axis reading.
     pub z: i16,
 }
 
@@ -57,6 +74,7 @@ pub struct Accelerometer<S: SpiDevice> {
 }
 
 impl<S: SpiDevice> Accelerometer<S> {
+    /// Create an accelerometer bound to the supplied SPI device.
     pub fn new(spi: S) -> Self {
         Self { spi }
     }

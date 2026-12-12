@@ -67,13 +67,21 @@ impl PowerDomain {
     }
 }
 
+/// Bitmask for the ACC1 on-board power switch.
 pub const ACC1_ON_MASK: u8 = 1 << 0;
+/// Bitmask for the ACC2 on-board power switch.
 pub const ACC2_ON_MASK: u8 = 1 << 1;
+/// Bitmask for the pressure sensor power switch.
 pub const PRESSURE_ON_MASK: u8 = 1 << 2;
+/// Bitmask for the internal temperature sensor power switch.
 pub const TEMP_ON_MASK: u8 = 1 << 3;
+/// Bitmask for the external temperature sensor power switch.
 pub const EXT_TEMP_ON_MASK: u8 = 1 << 4;
+/// Bitmask for the GPS receiver power switch.
 pub const GPS_ON_MASK: u8 = 1 << 5;
+/// Bitmask for the SD-card 3.3 V power switch.
 pub const SD_3V3_ON_MASK: u8 = 1 << 6;
+/// Bitmask for the electronic compass power switch.
 pub const COMPASS_ON_MASK: u8 = 1 << 7;
 
 /// All supported power domains combined into a bitmask (0xFF).
@@ -95,10 +103,12 @@ pub trait PowerPort {
 /// In-memory implementation of [`PowerPort`] for unit tests and simulation.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct InMemoryPowerPort {
+    /// Currently cached power-domain bitmask.
     pub mask: u8,
 }
 
 impl InMemoryPowerPort {
+    /// Create an in-memory power port with the given initial mask.
     pub fn new(initial_mask: u8) -> Self {
         Self { mask: initial_mask }
     }

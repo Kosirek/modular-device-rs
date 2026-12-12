@@ -7,10 +7,15 @@
 use crate::hal::{HalError, HalResult, InputPin, KeypadConfig};
 
 // Output bitmask positions (`KEY_SW*_MASK`).
+/// Bit for switch SW1 in the keypad bitmask.
 pub const KEY_SW1: u8 = 1;
+/// Bit for switch SW2 in the keypad bitmask.
 pub const KEY_SW2: u8 = 2;
+/// Bit for switch SW3 in the keypad bitmask.
 pub const KEY_SW3: u8 = 4;
+/// Bit for switch SW4 in the keypad bitmask.
 pub const KEY_SW4: u8 = 8;
+/// Bit for switch SW5 in the keypad bitmask.
 pub const KEY_SW5: u8 = 16;
 
 /// Build the key bitmask from the five switch input levels.
@@ -45,17 +50,24 @@ pub struct Keypad<
     P4: InputPin = P1,
     P5: InputPin = P1,
 > {
+    /// First switch input.
     pub sw1: P1,
+    /// Second switch input.
     pub sw2: P2,
+    /// Third switch input.
     pub sw3: P3,
+    /// Fourth switch input.
     pub sw4: P4,
+    /// Fifth switch input.
     pub sw5: P5,
+    /// Polarity and switch-count settings.
     pub config: KeypadConfig,
 }
 
 impl<P1: InputPin, P2: InputPin, P3: InputPin, P4: InputPin, P5: InputPin>
     Keypad<P1, P2, P3, P4, P5>
 {
+    /// Create a keypad from five input pins using default configuration.
     pub fn new(sw1: P1, sw2: P2, sw3: P3, sw4: P4, sw5: P5) -> Self {
         Self::with_config(sw1, sw2, sw3, sw4, sw5, KeypadConfig::default())
     }

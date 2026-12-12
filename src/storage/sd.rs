@@ -1,4 +1,5 @@
-//! SD card + FAT filesystem storage, built on the [`embedded-sdmmc`] crate.
+//! SD card + FAT filesystem storage, built on the
+//! [`embedded_sdmmc`](https://docs.rs/embedded-sdmmc/0.10.0/) crate.
 //!
 //! This replaces the hand-written `sdcard` (a port of `mmcbb.c`) and `fat16`
 //! (a port of `ff.c`) modules with the maintained `embedded-sdmmc` stack: an
@@ -7,7 +8,8 @@
 //!
 //! The firmware only needs to append timestamped lines to a single
 //! root-directory file (`DEBUG.LOG`); [`SdLogSink`] provides that on top of a
-//! [`VolumeManager`] and implements [`LogSink`] so [`crate::logs::Logger`] can
+//! [`embedded_sdmmc::VolumeManager`] and implements [`crate::hal::LogSink`] so
+//! [`crate::logs::Logger`] can
 //! write straight to the card.
 //!
 //! As in the original, the card must already be FAT-formatted with a partition
@@ -50,6 +52,7 @@ impl TimeSource for FixedTime {
 /// A [`TimeSource`] backed by an RTC timestamp query function/closure.
 #[derive(Debug, Clone, Copy)]
 pub struct RtcTimeSource<F: Fn() -> crate::rtc::TimeStruct> {
+    /// Closure used to obtain the current RTC timestamp.
     pub get_time: F,
 }
 
