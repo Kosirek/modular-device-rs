@@ -38,21 +38,21 @@ firmware = ["dep:cortex-m", "dep:cortex-m-rt", "dep:embedded-alloc"]
 # Standard embedded-rust HAL traits. Drivers are written against these so the
 # crate plugs into any real LPC1768 HAL implementation.
 embedded-hal = "1.0"
-heapless = { version = "0.8", default-features = false }
+heapless = { version = "0.9.4", default-features = false }
 # SD-over-SPI block driver + FAT filesystem (replaces the hand-written
 # `sdcard`/`fat16` modules). `defmt-log`/`log` features are left off for no_std.
-embedded-sdmmc = { version = "0.9", default-features = false }
+embedded-sdmmc = { version = "0.10.0", default-features = false }
 # Bare-metal Cortex-M runtime (vector table, entry point, memory init).
 # Only pulled in when building the firmware binary.
-cortex-m = { version = "0.7", features = ["critical-section-single-core"], optional = true }
-cortex-m-rt = { version = "0.7", optional = true }
+cortex-m = { version = "0.7.10", features = ["critical-section-single-core"], optional = true }
+cortex-m-rt = { version = "0.7.7", optional = true }
 panic-halt = { version = "1.0", optional = true }
 # Heap allocator for no_std targets (provides #[global_allocator]).
-embedded-alloc = { version = "0.6", optional = true }
+embedded-alloc = { version = "0.7.0", optional = true }
 
 [dev-dependencies]
-rstest = "0.26.1"
-mockall = "0.14.0"
+rstest = "0.29.1"
+mockall = "0.15.0"
 # Mocks for the embedded-hal traits (SPI/I2C/digital) used in driver tests.
 embedded-hal-mock = { version = "0.11", default-features = false, features = ["eh1"] }
 # Used only to build a formatted FAT16 image (with an MBR) for the storage
